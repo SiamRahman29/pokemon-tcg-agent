@@ -41,6 +41,22 @@ from pathlib import Path
 
 REPO = Path("/kaggle/working/repo")
 CMDS = {cmds!r}
+import glob, re
+
+
+def _mounted(pattern):
+    """`@ds:<pattern>` in a command -> the attached dataset dir it names.
+
+    Kaggle mounts a dataset at /kaggle/input/<slug> or deeper under
+    /kaggle/input/datasets/<owner>/<slug>; search the levels, never guess."""
+    for depth in range(4):
+        hits = sorted(glob.glob("/kaggle/input/" + "*/" * depth + pattern))
+        if hits:
+            return hits[0]
+    sys.exit(f"@ds:{{pattern}} matches no attached dataset")
+
+
+CMDS = [re.sub(r"@ds:(\S+)", lambda m: _mounted(m.group(1)), c) for c in CMDS]
 THEN = {then!r}
 COLLECT = {collect!r}
 OUTFLAG = {outflag!r}
@@ -194,7 +210,7 @@ def push(args: argparse.Namespace) -> None:
         "is_private": True,
         "enable_gpu": args.gpu,
         "enable_internet": False,
-        "dataset_sources": [args.code_ds],
+        "dataset_sources": [args.code_ds] + args.extra_ds,
         "competition_sources": [],
         "kernel_sources": args.kernel_input,
     }, indent=2), encoding="utf-8")
@@ -256,6 +272,10 @@ def main() -> None:
     p.add_argument("--collect", default="out/arena,out/logs",
                    help="comma-separated repo-relative dirs copied to "
                         "/kaggle/working for `pull`")
+    p.add_argument("--extra-ds", action="append", default=[],
+                   help="owner/dataset attached next to the code dataset (repeatable); "
+                        "a command names its mount as @ds:<glob>, e.g. "
+                        "@ds:*episodes-2026-12-03")
     p.add_argument("--kernel-input", action="append", default=[],
                    help="owner/kernel-slug whose OUTPUT is attached under "
                         "/kaggle/input (repeatable). Chains one stage to the next "
