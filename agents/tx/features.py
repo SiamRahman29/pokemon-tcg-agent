@@ -32,7 +32,7 @@ from typing import Any
 import numpy as np
 
 from tx.contract import SCORE_TIE_TOLERANCE
-from tx.deck import MAX_ATTACKS, DeckProfile
+from tx.deck import DeckProfile
 
 WIDTH = 198
 MAX_TOKENS = 120
@@ -44,13 +44,13 @@ ZONES = 10
 class Layout:
     """Column offsets of the generic feature row for a deck with `n` distinct cards."""
 
-    def __init__(self, n_ids: int):
+    def __init__(self, n_ids: int, n_attacks: int = 8):
         self.cards = 30                       # 4 x card_values
         self.context = self.cards + 4 * CARD_FIELDS   # 90
         self.kind = self.context + 48         # 138
         self.area = self.kind + 18            # 156
         self.attack = self.area + 12          # 168
-        self.zones = self.attack + MAX_ATTACKS  # 176
+        self.zones = self.attack + n_attacks  # 176 with the run-1 8 slots
         self.deck = self.zones + ZONES * n_ids  # the 12-column deck block
         self.width = self.deck + 12
 
@@ -63,7 +63,7 @@ class Encoder:
         self.cards = cards
         self.ids = profile.ids
         self.slots = {card: i for i, card in enumerate(profile.ids)}
-        self.layout = Layout(len(profile.ids))
+        self.layout = Layout(len(profile.ids), len(profile.attack_ids))
         self.contract = dict(
             version="scio-entity-transformer-v1",
             upstream="lucario-entity-transformer-v2",
@@ -229,7 +229,7 @@ class Encoder:
         return head, target, kind, area
 
     def _one_hots(self, option: dict[str, Any], kind: int, area: int) -> list[int]:
-        """Kind (18), area (12) and attack-id (8) one-hots: columns kind..zones."""
+        """Kind (18), area (12) and attack-id (the profile's 8+) one-hots: columns kind..zones."""
         attack = option.get("attackId")
         return ([int(kind == i) for i in range(18)] + [int(area == i) for i in range(1, 13)]
                 + [int(attack == a) for a in self.profile.attack_ids])
@@ -325,10 +325,22 @@ class Encoder:
         me = cur["players"][actor]
         op = cur["players"][1 - actor]
         known = list(me["hand"]) + list(me["discard"])
+        overflow = []
         for side, ps in enumerate((me, op)):
             board = list(ps["active"])[:1] + [None] * (not ps["active"]) + list(ps["bench"])
-            if len(board) > 6:
-                raise ValueError("Board exceeds 6 slots per side")
+            # Area Zero Underdepths (and the like) allow a bench of 8. The model
+            # has 6 board tokens per side, so the active and the first 5 benched
+            # Pokemon get them -- the BC features' rule -- and the rest are only
+            # counted (global row). Their cards still leave the unknown pool
+            # below, and an option on one still gets its own token. Raising here
+            # sent ~1/3 of the positions of 2026-12-03's top matches to the
+            # bundle's option-0 fallback.
+            overflow.append(sum(1 for c in board[6:] if c))
+            if side == 0:
+                for c in board[6:]:
+                    if c:
+                        known += ([c] + c.get("energyCards", []) + c.get("tools", [])
+                                  + c.get("preEvolution", []))
             for j in range(6):
                 r = 1 + 6 * side + j
                 x[r, 1] = 1
@@ -392,6 +404,10 @@ class Encoder:
         if rows:
             v = np.asarray(rows, np.float32)
             x[19:19 + count, 6:6 + v.shape[1]] = np.sign(v) * np.log1p(np.abs(v))
+        if any(overflow):
+            # Two global columns past the 76 generic values (row 0 ends at 81).
+            # Zero, so byte-identical, whenever both boards fit in 6.
+            x[0, 82:84] = np.log1p(np.asarray(overflow, np.float32))
         x[-1, 0] = 1
         x[-1, 1] = 4
         x[-1, 2] = int(-1 in legal)

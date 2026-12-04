@@ -19,7 +19,9 @@ from dataclasses import dataclass
 from typing import Any
 
 MAX_SLOTS = 32     # deck-local card vocabulary (Transformer count blocks)
-MAX_ATTACKS = 8    # attack one-hot width in the option feature row
+MAX_ATTACKS = 24   # attack one-hot width cap (Dragapult ex lists need 18)
+MIN_ATTACKS = 8    # every profile has at least this many slots, so a deck that
+                   # fits in 8 keeps the run-1 profile id and contract byte for byte
 
 
 @dataclass(frozen=True)
@@ -27,7 +29,7 @@ class DeckProfile:
     name: str
     counts: dict[int, int]            # card id -> copies, 60 total
     ids: tuple[int, ...]              # distinct card ids, sorted: slot order
-    attack_ids: tuple[int, ...]       # MAX_ATTACKS long, padded with -1
+    attack_ids: tuple[int, ...]       # max(MIN_ATTACKS, n) long, padded with -1
     attacks: dict[int, tuple[int, tuple[int, ...]]]  # id -> (damage, energy cost)
     energy_type: int                  # the deck's attacking type (most common basic energy)
 
@@ -72,7 +74,7 @@ def build(name: str, deck: list[int], cards: dict[int, dict[str, Any]],
         raise ValueError("deck has no basic energy to define its type")
     return DeckProfile(
         name=name, counts=dict(counts), ids=ids,
-        attack_ids=tuple(attack_ids) + (-1,) * (MAX_ATTACKS - len(attack_ids)),
+        attack_ids=tuple(attack_ids) + (-1,) * max(0, MIN_ATTACKS - len(attack_ids)),
         attacks=attacks, energy_type=energy.most_common(1)[0][0])
 
 
