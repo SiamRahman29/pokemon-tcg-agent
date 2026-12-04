@@ -22,6 +22,13 @@ run did, so `--stream-buffer` keeps its old meaning.
         --ds artifacts/pds_hostall --keep-gids out/keep_gids.txt \
         --out artifacts/pds_top10
 
+`--archetype NAME` (repeatable) keeps instead the rows whose acting seat
+played that archetype: `arch_id` from `build_policy_dataset.py --archetype-tag`,
+resolved through the corpus's `archetypes.json`. Both cuts can be combined.
+
+    python -X utf8 scripts/filter_corpus.py --ds artifacts/pds_pg \
+        --archetype "Teal Mask Ogerpon ex" --out artifacts/pds_pg_oger
+
 ⚠ `gid` IS the episode id (EVIDENCE §1a), which is what makes this a row mask
 over the existing shards rather than a rebuild.
 """
@@ -29,6 +36,8 @@ from __future__ import annotations
 
 import argparse
 import glob
+import json
+import zlib
 import time
 from pathlib import Path
 
@@ -125,7 +134,9 @@ def merge(parts: list[dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--ds", required=True, help="corpus dir to filter")
-    ap.add_argument("--keep-gids", required=True,
+    ap.add_argument("--archetype", action="append", default=[],
+                    help="keep rows whose acting seat played this archetype")
+    ap.add_argument("--keep-gids", default="",
                     help="one episode id per line (leading column of a CSV ok)")
     ap.add_argument("--out", required=True, help="corpus dir to write")
     ap.add_argument("--rows-per-shard", type=int, default=57000,
@@ -141,17 +152,34 @@ def main() -> None:
     if not shards:
         raise SystemExit(f"no shards under {src}")
 
-    kp = Path(args.keep_gids)
-    if not kp.is_absolute():
-        kp = ROOT / kp
+    if not args.keep_gids and not args.archetype:
+        raise SystemExit("give --keep-gids and/or --archetype")
     want: set[int] = set()
-    for ln in kp.read_text(encoding="utf-8-sig").splitlines():
-        tok = ln.split(",", 1)[0].strip()
-        if tok and tok.lstrip("-").isdigit():
-            want.add(int(tok))
-    if not want:
-        raise SystemExit(f"{kp}: parsed zero episode ids")
-    want_arr = np.fromiter(want, dtype=np.int64, count=len(want))
+    want_arr = None
+    if args.keep_gids:
+        kp = Path(args.keep_gids)
+        if not kp.is_absolute():
+            kp = ROOT / kp
+        for ln in kp.read_text(encoding="utf-8-sig").splitlines():
+            tok = ln.split(",", 1)[0].strip()
+            if tok and tok.lstrip("-").isdigit():
+                want.add(int(tok))
+        if not want:
+            raise SystemExit(f"{kp}: parsed zero episode ids")
+        want_arr = np.fromiter(want, dtype=np.int64, count=len(want))
+    arch_arr = None
+    if args.archetype:
+        # rule 9: a label that is not in the corpus must not filter to nothing.
+        known: dict[str, str] = {}
+        for f in glob.glob(f"{src}/**/archetypes.json", recursive=True):
+            known.update(json.loads(Path(f).read_text(encoding="utf-8")))
+        names = set(known.values())
+        missing = [a for a in args.archetype if a not in names]
+        if missing:
+            raise SystemExit(f"--archetype {missing} not in this corpus's "
+                             f"archetypes.json; it has {sorted(names)}")
+        arch_arr = np.asarray([zlib.crc32(a.encode("utf-8")) for a in args.archetype],
+                              dtype=np.int64)
 
     dst = Path(args.out)
     if not dst.is_absolute():
@@ -159,7 +187,10 @@ def main() -> None:
     dst.mkdir(parents=True, exist_ok=True)
 
     print(f"{len(shards)} shards under {src}", flush=True)
-    print(f"--keep-gids {kp.name}: {len(want):,} episode ids", flush=True)
+    if want:
+        print(f"--keep-gids: {len(want):,} episode ids", flush=True)
+    if args.archetype:
+        print(f"--archetype: {args.archetype}", flush=True)
 
     buf: list[dict[str, np.ndarray]] = []
     buf_rows = 0
@@ -182,7 +213,13 @@ def main() -> None:
         with np.load(p) as z:
             gid = z["gid"]
             tot_in += len(gid)
-            keep = np.isin(gid, want_arr)
+            keep = np.ones(len(gid), dtype=bool)
+            if want_arr is not None:
+                keep &= np.isin(gid, want_arr)
+            if arch_arr is not None:
+                if "arch_id" not in z:
+                    raise SystemExit(f"{p} has no arch_id; build with --archetype-tag")
+                keep &= np.isin(z["arch_id"], arch_arr)
             k = int(keep.sum())
             if not k:
                 continue
@@ -203,9 +240,11 @@ def main() -> None:
     # rule 9: a filter that matches almost nothing must not look like a small
     # corpus. Report what survived in rows AND in episodes, against the ask.
     print(f"\n{tot_kept:,} of {tot_in:,} rows kept ({tot_kept / tot_in:.1%}), "
-          f"{len(eps):,} of {len(want):,} requested episodes matched")
+          f"{len(eps):,} episodes")
     print(f"wrote {n_out} shards to {dst} in {time.time() - t0:.0f}s")
-    if len(eps) < len(want):
+    for f in glob.glob(f"{src}/**/archetypes.json", recursive=True)[:1]:
+        (dst / "archetypes.json").write_text(Path(f).read_text(encoding="utf-8"), encoding="utf-8")
+    if want and len(eps) < len(want):
         print(f"⚠ {len(want) - len(eps):,} requested episodes are not in this "
               f"corpus at all")
 
