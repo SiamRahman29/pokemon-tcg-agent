@@ -279,6 +279,9 @@ def main() -> int:
     ap.add_argument("--archetype", action="append", default=[],
                     help="keep only seats playing this archetype (census_report "
                          "label, repeatable); implies --archetype-tag")
+    ap.add_argument("--shard", type=int, default=0,
+                    help="with --shards N: build only episodes with id %% N == this")
+    ap.add_argument("--shards", type=int, default=1)
     ap.add_argument("--aliases", default="replays/team_aliases.tsv",
                     help="TSV of `replay name<TAB>LB team name` for teams that "
                          "renamed or merged and cannot be matched exactly. "
@@ -335,12 +338,16 @@ def main() -> int:
     arch_names: dict[int, str] = {}
     arch_seen: dict[str, int] = {}
     n_skip_arch = 0
+    seen_gids: set[int] = set()
     for d in args.dirs:
         ep_meta = load_episode_meta(Path(d))
         ep_score = load_manifest_scores(Path(d))
         for path in sorted(Path(d).glob("*.json")):
             if path.name == "manifest.json" or not path.stem.isdigit():
                 continue   # sidecars: manifest.json, episodes_meta.json, ...
+            if int(path.stem) % args.shards != args.shard or int(path.stem) in seen_gids:
+                continue   # another shard's, or a match already read from another day
+            seen_gids.add(int(path.stem))
             try:
                 rep = json.loads(path.read_text(encoding="utf-8"))
                 rewards = rep["rewards"]
