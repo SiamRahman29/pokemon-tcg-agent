@@ -13,6 +13,17 @@ named team(s), which is how an EXPERT corpus is built from a third-party dump:
         --player "Raja Biswas" --player "Sixth Sense" \\
         replays/sixth_sense_31-07-2026
 
+`--archetype-tag` (Playground episodes, whose frame 0 holds both 60-card
+lists) gives every row `arch_id` = crc32 of the acting seat's archetype as
+`census_report.label` names it, plus an `archetypes.json` id -> name map, so one
+all-seats corpus can be sliced per deck later (`filter_corpus.py --archetype`).
+`--archetype NAME` (repeatable) keeps only seats playing that archetype. A day
+dir's `manifest.csv` (the Kaggle daily datasets ship one) tags every row with
+`ep_min_score`, the weaker agent's rating in that match; NaN without one.
+
+    python scripts/build_policy_dataset.py --out artifacts/pds_pg/d1203 \
+        --archetype-tag /kaggle/input/...-episodes-2026-12-03
+
 `--ratings` tags every row with the LB score of the demonstrator who made that
 choice, so a corpus can be reweighted or sliced by demonstrator strength (B7):
 
@@ -26,6 +37,7 @@ import csv
 import json
 import sys
 import zipfile
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -119,6 +131,24 @@ def load_episode_meta(d: Path) -> dict[int, dict[int, tuple[int, int]]]:
     return out
 
 
+def arch_id(name: str) -> int:
+    """Stable archetype id: the same in every process and notebook, no registry."""
+    return zlib.crc32(name.encode("utf-8"))
+
+
+def load_manifest_scores(d: Path) -> dict[int, float]:
+    """episode_id -> min_score from a Kaggle daily dataset's manifest.csv, if any."""
+    out: dict[int, float] = {}
+    for m in d.glob("*manifest.csv"):
+        with m.open(encoding="utf-8-sig", newline="") as fh:
+            for row in csv.DictReader(fh):
+                try:
+                    out[int(row["episode_id"])] = float(row["min_score"])
+                except (KeyError, ValueError):
+                    pass
+    return out
+
+
 def sel_features(sel: dict) -> np.ndarray:
     v = np.zeros(SEL_DENSE, dtype=np.float32)
     t = sel.get("type") or 0
@@ -145,10 +175,11 @@ class Writer:
         self.off = [0]
         self.won = []
         self.rating, self.opp_rating, self.team_id, self.sub_id = [], [], [], []
+        self.arch_id, self.ep_score = [], []
 
     def add(self, dense, bags, seld, opts, chosen_mask, gid, won,
             rating=NO_RATING, opp_rating=NO_RATING, team_id=-1, sub_id=-1,
-            extra=None, attr=None):
+            extra=None, attr=None, arch_id=0, ep_score=float("nan")):
         self.sd.append(dense)
         # The v4 state block (features.extra_feats). Written unconditionally --
         # a trainer that does not want it simply does not read these arrays,
@@ -176,6 +207,8 @@ class Writer:
         self.opp_rating.append(opp_rating)
         self.team_id.append(team_id)
         self.sub_id.append(sub_id)
+        self.arch_id.append(arch_id)
+        self.ep_score.append(ep_score)
         if len(self.sd) >= SHARD_ROWS:
             self.flush()
 
@@ -197,6 +230,8 @@ class Writer:
             "opp_rating": np.asarray(self.opp_rating, dtype=np.float32),
             "team_id": np.asarray(self.team_id, dtype=np.int64),
             "sub_id": np.asarray(self.sub_id, dtype=np.int64),
+            "arch_id": np.asarray(self.arch_id, dtype=np.int64),
+            "ep_min_score": np.asarray(self.ep_score, dtype=np.float32),
             "opt_dense": np.concatenate(self.od),
             "opt_card": np.concatenate(self.ocard),
             "opt_attack": np.concatenate(self.oatk),
@@ -238,6 +273,12 @@ def main() -> int:
                     help="Kaggle leaderboard export (.zip or .csv). Tags every "
                          "row with the demonstrator's LB score (B7). Without "
                          "it every row's rating is NaN.")
+    ap.add_argument("--archetype-tag", action="store_true",
+                    help="tag rows with the seat's archetype (arch_id); needs the "
+                         "deck lists in frame 0 (Playground episodes)")
+    ap.add_argument("--archetype", action="append", default=[],
+                    help="keep only seats playing this archetype (census_report "
+                         "label, repeatable); implies --archetype-tag")
     ap.add_argument("--aliases", default="replays/team_aliases.tsv",
                     help="TSV of `replay name<TAB>LB team name` for teams that "
                          "renamed or merged and cannot be matched exactly. "
@@ -287,8 +328,16 @@ def main() -> int:
     n_games = n_rows = n_err = n_skip_game = n_skip_seat = 0
     n_rated = n_unrated = 0
     unrated_names: dict[str, int] = {}
+    tag_arch = args.archetype_tag or bool(args.archetype)
+    if tag_arch:
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from census_report import label as arch_label
+    arch_names: dict[int, str] = {}
+    arch_seen: dict[str, int] = {}
+    n_skip_arch = 0
     for d in args.dirs:
         ep_meta = load_episode_meta(Path(d))
+        ep_score = load_manifest_scores(Path(d))
         for path in sorted(Path(d).glob("*.json")):
             if path.name == "manifest.json" or not path.stem.isdigit():
                 continue   # sidecars: manifest.json, episodes_meta.json, ...
@@ -306,6 +355,24 @@ def main() -> int:
                     n_skip_game += 1
                     continue
                 vis = rep["steps"][0][0].get("visualize") or []
+                seat_arch: dict[int, int] = {}
+                if tag_arch:
+                    decks = vis[0].get("action") if vis else None
+                    if not (isinstance(decks, list) and len(decks) == 2
+                            and all(isinstance(x, list) and len(x) == 60 for x in decks)):
+                        raise ValueError("no deck lists in frame 0")
+                    for i, deck in enumerate(decks):
+                        nm = arch_label(deck)
+                        seat_arch[i] = arch_id(nm)
+                        arch_names[seat_arch[i]] = nm
+                        arch_seen[nm] = arch_seen.get(nm, 0) + 1
+                    if args.archetype:
+                        mine = {i for i in seat_arch
+                                if arch_names[seat_arch[i]] in args.archetype}
+                        seats = mine if seats is None else seats & mine
+                        if not seats:
+                            n_skip_arch += 1
+                            continue
                 try:
                     gid = int(path.stem)
                 except ValueError:
@@ -384,7 +451,9 @@ def main() -> int:
                                opp_rating=seat_rating.get(1 - me,
                                                           float("nan")),
                                team_id=seat_team.get(me, -1),
-                               sub_id=seat_sub.get(me, -1))
+                               sub_id=seat_sub.get(me, -1),
+                               arch_id=seat_arch.get(me, 0),
+                               ep_score=ep_score.get(gid, float("nan")))
                     n_rows += 1
             except Exception as exc:
                 n_err += 1
@@ -403,6 +472,20 @@ def main() -> int:
         tp.write_text(json.dumps(old, ensure_ascii=False, indent=1),
                       encoding="utf-8")
         print(f"  wrote {tp.name}: {len(old)} demonstrators")
+    if arch_names:
+        ap_ = ROOT / args.out / "archetypes.json"
+        old = (json.loads(ap_.read_text(encoding="utf-8")) if ap_.exists() else {})
+        old.update({str(k): v for k, v in arch_names.items()})
+        ap_.write_text(json.dumps(old, ensure_ascii=False, indent=1), encoding="utf-8")
+        top = sorted(arch_seen.items(), key=lambda kv: -kv[1])[:8]
+        print(f"  wrote {ap_.name}: {len(old)} archetypes; seats: "
+              + ", ".join(f"{k} {v}" for k, v in top))
+    if args.archetype:
+        if not n_rows:
+            raise SystemExit(f"archetype filter {args.archetype} matched ZERO rows; "
+                             f"labels seen: {sorted(arch_seen)}")
+        print(f"archetype filter {args.archetype}: skipped {n_skip_arch} games "
+              f"with no such seat")
     # ⚠ rule 9: a filter that matches nothing writes an empty corpus and exits 0.
     # A mistyped team name (CJK homoglyph, a rename) looks exactly like this.
     if keep and not n_games:
