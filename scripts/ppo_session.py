@@ -65,19 +65,24 @@ for sub in ("src", "agents", "scripts"):
 
 SELF_SHARE = 0.20
 RECENT = 3
-DECK = "grimmsnarl"
-TEACHER = "bc:v5s2,net=out/policy_v5_s2.npz,noChip,noSpread,noSrc"
-BASE_POOL = [
-    dict(name="v5s2", kind="arena", spec=TEACHER, deck="grimmsnarl"),
-    dict(name="v10", kind="arena", spec="rule:v10,noS", deck="lucario_v10"),
-    dict(name="crustle", kind="arena", spec="rule:crustle", deck="crustle_v1"),
-    dict(name="alakazam", kind="arena", spec="rule:alakazam5", deck="alakazam5"),
-    dict(name="archaludon", kind="arena", spec="rule:archaludon", deck="archaludon_ex"),
-    dict(name="dragapult", kind="arena", spec="rule:dragapult", deck="dragapult_ex"),
-    dict(name="iono", kind="arena", spec="rule:iono", deck="iono"),
-    dict(name="abomasnow", kind="arena", spec="rule:abomasnow", deck="mega_abomasnow_ex"),
-    dict(name="lucario", kind="arena", spec="rule:lucario", deck="mega_lucario_ex"),
-]
+# The hero deck, teacher and opponents come from scripts/run_config.py. A
+# fresh start (--init) records the run's name and deck in ppo_state.json, and
+# every later session, worker and eval reads them from there, so a chain needs
+# --run only on its seed. A state without them is run 1's.
+
+
+def base_pool(run) -> list[dict]:
+    teacher = "v5s2" if run.name == "run1" else "teacher"
+    return ([dict(name=teacher, kind="arena", spec=run.teacher_spec, deck=run.deck)]
+            + [dict(name=n, kind="arena", spec=sp, deck=d) for n, sp, d, _ in run.opponents])
+
+
+def run_of(state: dict) -> str:
+    return state.get("run", "run1")
+
+
+def deck_of(state: dict) -> str:
+    return state.get("deck", "grimmsnarl")
 
 
 # ---- rollout worker (separate process) --------------------------------------
@@ -94,8 +99,8 @@ def collect_part(job: dict) -> dict:
     from tx.ppo import Sampler, pack_episodes
 
     cards, _ = engine_tables()
-    enc = Encoder(for_deck_module(DECK), cards)
-    _, my_deck = resolve_deck(DECK)
+    enc = Encoder(for_deck_module(job["deck"]), cards)
+    _, my_deck = resolve_deck(job["deck"])
     learner = NumpyTransformer(job["model"], enc)
     rng = np.random.default_rng(job["seed"])
     frozen: dict[str, NumpyTransformer] = {}
@@ -178,6 +183,7 @@ def collect(state: dict, model_npz: Path, sdir: Path, games: int, workers: int,
     for w in range(workers):
         unit = shard * workers + w
         jobs.append(dict(worker=unit, games=plan[w::workers], model=str(model_npz),
+                         deck=deck_of(state),
                          pool=state["pool"], snapshot_dir=str(sdir), temperature=temperature,
                          seed=int(rng.integers(2**31)), out=str(tmp / f"part{w}.npz"),
                          episode_base=state["cycle"] * 100_000_000 + unit * 1_000_000))
@@ -232,19 +238,21 @@ def find_checkpoint(root: Path) -> Path:
 
 
 def evaluate(out: Path, model_npz: Path, distilled_npz: Path, cycle: int, workers: int,
-             scale: float = 1.0) -> dict:
+             scale: float = 1.0, run: str = "run1") -> dict:
     """Greedy evaluation in `workers` parallel shards via scripts/tx_eval.py."""
     edir = out / "evals" / f"cycle{cycle:04d}"
+    env = dict(os.environ, PTCG_RUN=run)
     procs = [subprocess.Popen(
         [sys.executable, "-X", "utf8", str(ROOT / "scripts/tx_eval.py"), "--model", str(model_npz),
          "--distilled", str(distilled_npz), "--shard", str(i), "--shards", str(workers),
          "--scale", str(scale),
-         "--out", str(edir / f"s{i}")], stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+         "--out", str(edir / f"s{i}")], stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
+        env=env)
         for i in range(workers)]
     for p in procs:
         p.wait()
     r = subprocess.run([sys.executable, "-X", "utf8", str(ROOT / "scripts/tx_eval.py"),
-                        "--summarize", str(edir)], capture_output=True, text=True)
+                        "--summarize", str(edir)], capture_output=True, text=True, env=env)
     print(r.stdout, flush=True)
     rows = json.loads((edir / "summary.json").read_text())
     return {row["opponent"]: row for row in rows}
@@ -344,7 +352,7 @@ def step(a, state: dict, model, optimizer, payload: dict, config: dict, data: di
     if state["cycle"] % a.eval_every == 0:
         export_npz(model, dict(payload, stage="ppo", cycle=state["cycle"]), live)
         ev = evaluate(out, live, snap_dir / "snap0000.npz", state["cycle"], a.workers,
-                      a.eval_scale)
+                      run=run_of(state), scale=a.eval_scale)
         line["eval"] = {k: dict(score=round(v["score"], 3), lo=round(v["lo"], 3),
                                 games=v["games"]) for k, v in ev.items()}
         d = ev.get("distilled")
@@ -371,6 +379,9 @@ def main() -> int:
     ap.add_argument("--shard", type=int, default=0)
     ap.add_argument("--shards", type=int, default=1)
     ap.add_argument("--init", type=Path, help="distilled model.pt, or a dir to search")
+    ap.add_argument("--run", default=None,
+                    help="run_config entry for a fresh start (default: PTCG_RUN or run1); "
+                         "a resumed chain keeps the run in its state")
     ap.add_argument("--resume", type=Path, help="dir to search for a previous session's state")
     ap.add_argument("--output", type=Path, required=True)
     ap.add_argument("--max-hours", type=float, default=11.0)
@@ -439,8 +450,14 @@ def main() -> int:
         model, payload = load_model(init)
         snap_dir.mkdir(parents=True, exist_ok=True)
         export_npz(model, payload, snap_dir / "snap0000.npz")
+        import run_config
+        run = run_config.get(a.run)
+        if payload["profile"]["name"] != run.deck:
+            raise SystemExit(f"{init} was distilled for {payload['profile']['name']}, "
+                             f"but run {run.name} plays {run.deck}")
         state = dict(cycle=0, learning_rate=None, calibrated=False, recent={},
-                     pool=[dict(name="self", kind="self")] + BASE_POOL
+                     run=run.name, deck=run.deck,
+                     pool=[dict(name="self", kind="self")] + base_pool(run)
                      + [dict(name="snap0000", kind="snapshot", file="snap0000.npz")],
                      init_checkpoint=str(init))
         (sd / "history.jsonl").touch()
