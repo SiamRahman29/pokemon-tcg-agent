@@ -3,8 +3,10 @@
 Play mode runs this shard's share of every matchup through `arena.py play`
 (paired, seat-swapped), one archive per matchup. Summary mode reads every
 archive under a directory and prints the Transformer's score per opponent with
-a 95% interval, next to the teacher's own score from the teacher games, and
-the distillation gate: score >= 0.45 against v5_s2 (frozen 2026-11-24).
+a 95% interval, next to the teacher's own score from the teacher games (run 1
+only), and the distillation gate: score >= 0.45 against the teacher (frozen
+2026-11-24). The hero deck, the teacher and the opponents come from the run in
+`scripts/run_config.py` (PTCG_RUN, run1 by default).
 With `--distilled`, also plays 1,000 paired matches against that model; a
 PPO checkpoint "beats the distillation" when that interval's lower bound is
 above 0.5.
@@ -25,22 +27,18 @@ from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-TEACHER = "bc:v5s2,net=out/policy_v5_s2.npz,noChip,noSpread,noSrc"
+sys.path.insert(0, str(ROOT / "scripts"))
+import run_config  # noqa: E402
+
+RUN = run_config.get()
+DECK = RUN.deck
+TEACHER = RUN.teacher_spec
 GATE = 0.45
 # (tag, opponent spec, opponent deck, paired matches = 2 games each)
-MATCHUPS = [
-    ("teacher", TEACHER, "grimmsnarl", 1000),
-    ("v10", "rule:v10,noS", "lucario_v10", 200),
-    ("crustle", "rule:crustle", "crustle_v1", 200),
-    ("alakazam", "rule:alakazam5", "alakazam5", 200),
-    ("archaludon", "rule:archaludon", "archaludon_ex", 200),
-    ("dragapult", "rule:dragapult", "dragapult_ex", 200),
-    ("iono", "rule:iono", "iono", 200),
-    ("abomasnow", "rule:abomasnow", "mega_abomasnow_ex", 200),
-    ("lucario", "rule:lucario", "mega_lucario_ex", 200),
-]
-# v5_s2's own score in teacher-v1 (30k games), for comparison.
-TEACHER_SCORE = {"v10": 0.585, "crustle": 0.784, "alakazam": 0.805, "archaludon": 0.714,
+MATCHUPS = ([("teacher", TEACHER, DECK, 1000)]
+            + [(name, spec, deck, 200) for name, spec, deck, _ in RUN.opponents])
+# v5_s2's own score in teacher-v1 (30k games), for comparison (run 1 only).
+TEACHER_SCORE = {} if RUN.name != "run1" else {"v10": 0.585, "crustle": 0.784, "alakazam": 0.805, "archaludon": 0.714,
                  "dragapult": 0.814, "iono": 0.742, "abomasnow": 0.472, "lucario": 0.650,
                  "teacher": 0.500}
 
@@ -68,14 +66,14 @@ def play(args) -> int:
     rc = 0
     matchups = list(MATCHUPS)
     if args.distilled:
-        matchups.append(("distilled", f"tx:{args.distilled}", "grimmsnarl", 1000))
+        matchups.append(("distilled", f"tx:{args.distilled}", DECK, 1000))
     for tag, spec, deck, matches in matchups:
         matches = max(1, round(matches * args.scale))
         n = matches // args.shards + (args.shard < matches % args.shards)
         if n == 0:
             continue
         cmd = [sys.executable, "-X", "utf8", str(ROOT / "scripts/arena.py"), "play",
-               f"tx:{args.model}", spec, "--deck-a", "grimmsnarl", "--deck-b", deck,
+               f"tx:{args.model}", spec, "--deck-a", DECK, "--deck-b", deck,
                "--matches", str(n), "--archive", str(out / f"{tag}.jsonl")]
         r = subprocess.run(cmd, capture_output=True, text=True)
         tail = [l for l in r.stdout.splitlines() if "score=" in l]
@@ -113,7 +111,7 @@ def summarize(args) -> int:
     gate = next((r for r in rows if r["opponent"] == "teacher"), None)
     if gate:
         verdict = "PASS" if gate["score"] >= GATE else "FAIL"
-        print(f"\ngate: score vs v5_s2 {gate['score']:.3f} over {gate['games']} games, "
+        print(f"\ngate: score vs the teacher {gate['score']:.3f} over {gate['games']} games, "
               f"bar {GATE} -> {verdict}")
     (ROOT / args.summarize / "summary.json").write_text(json.dumps(rows, indent=2) + "\n")
     return 0

@@ -217,9 +217,14 @@ def main() -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--input", required=True, help="dir of teacher .jsonl.gz files")
     ap.add_argument("--output", required=True)
-    ap.add_argument("--deck", default="grimmsnarl", help="the teacher's deck module")
+    ap.add_argument("--deck", default=None,
+                    help="the teacher's deck module (default: the run_config run's, "
+                         "PTCG_RUN or run1)")
     ap.add_argument("--workers", type=int, default=4)
     args = ap.parse_args()
+    if args.deck is None:
+        import run_config
+        args.deck = run_config.get().deck
     src = sorted(Path(args.input).rglob("*.jsonl.gz"))
     if not src:
         raise SystemExit(f"no .jsonl.gz under {args.input}")
