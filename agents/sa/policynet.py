@@ -112,9 +112,15 @@ class Net:
                 self.lut[t] = lut
 
     def _m(self, table: str, ids):
-        """Raw card/attack id -> this net's row. Identity on a pre-v7 net."""
+        """Raw card/attack id -> this net's row. Identity on a pre-v7 net.
+
+        An id past a pre-v7 net's own table (a 1300-row net meeting the R2 ids
+        up to 1431) reads row 0 = PAD, exactly what features.py fed it when
+        N_CARD_IDS was 1300."""
         if self.lut is None:
-            return ids
+            rows = getattr(self, table).shape[0]
+            a = np.asarray(ids)
+            return np.where(a < rows, a, 0) if a.size and a.max() >= rows else ids
         lut = self.lut[table]
         a = np.asarray(ids)
         # Out-of-range cannot happen -- features.py clamps to 0 -- but an id past
@@ -175,6 +181,10 @@ class Net:
                  self.slot_emb[self._m("slot_emb", bags["slots"])].reshape(-1)]
         for name in _BAGS:
             b = bags[name]
+            if self.lut is None:
+                # The old features DROPPED a bag card past the table (it was
+                # never PAD), and a mean depends on the bag's length.
+                b = b[b < self.bag_emb.shape[0]]
             parts.append(self.bag_emb[self._m("bag_emb", b)].mean(axis=0)
                          if len(b)
                          else np.zeros(self.bag_emb.shape[1],

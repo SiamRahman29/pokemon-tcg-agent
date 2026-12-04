@@ -64,9 +64,12 @@ class Net:
         on raw corpus rows (`p88_value_equivalence.py`). `win_prob` is then
         only `featurize` + this, and the equivalence test exercises the code
         that actually plays rather than a reimplementation of it."""
-        parts = [dense, self.slot_emb[bags["slots"]].reshape(-1)]
+        rows = self.slot_emb.shape[0]   # a net trained before ids ran past 1300
+        slots = np.where(bags["slots"] < rows, bags["slots"], 0)
+        parts = [dense, self.slot_emb[slots].reshape(-1)]
         for name in _BAGS:
             b = bags[name]
+            b = b[b < self.bag_emb.shape[0]]   # the old features dropped these
             # 🔴 EMPTY BAG -> row 0, NOT zeros. `train_value.py` pads an empty
             # bag with row 0 (EmbeddingBag mode="mean" returns NaN on a truly
             # empty bag), so the weights were fitted against `bag_emb[0]`.

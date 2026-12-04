@@ -63,7 +63,7 @@ OPT_DENSE = OPT_DENSE_V3 + N_OPT_ATTR
 # Widths a net may legitimately have been trained at. The dim guard accepts these
 # and nothing else -- an unknown width is a stale net, not a new one.
 KNOWN_OPT_DENSE = (OPT_DENSE_V2, OPT_DENSE_V3, OPT_DENSE)
-N_ATTACK_IDS = 1600  # option_features returns (dense, card_id, attack_id, target_id)
+N_ATTACK_IDS = 1756  # the R2 engine has attack ids to 1755; option_features returns (dense, card_id, attack_id, target_id)
 
 # --- the v5 pooled option-set block (day 13) --------------------------------
 # Every option is scored INDEPENDENTLY against one shared state vector, so the

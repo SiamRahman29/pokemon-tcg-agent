@@ -13,7 +13,9 @@ from . import cards as cdb
 from .textdmg import best_estimated_damage
 
 VERSION = 3
-N_CARD_IDS = 1300          # card id space (ids are 1..1267 today)
+N_CARD_IDS = 1432          # card id space: the Playground R2 pool runs to id 1431.
+                           # Nets trained at 1300 rows still load: policynet/valuenet
+                           # clamp ids past their own table the way this file used to.
 N_SLOTS = 12               # my active, my bench x5, opp active, opp bench x5
 PER_SLOT = 18
 N_GLOBAL = 26
