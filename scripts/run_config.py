@@ -1,0 +1,97 @@
+"""One definition per pipeline run: the hero deck, its BC teacher, and the opponent pool.
+
+`teacher_games.py`, `tx_eval.py` and `ppo_session.py` used to keep their own
+hand-copied pool and a hard-coded `grimmsnarl`. They now read the run named by
+`--run` (or the PTCG_RUN environment variable), so a new run is a new entry here
+and run 1 stays reproducible.
+
+    PTCG_RUN=run2 python -X utf8 scripts/teacher_games.py --mix wide ...
+
+An opponent is (name, arena spec, deck module, weight). `weight` is the number
+of games per teacher-game cycle (`--mix wide`); the PPO pool and the eval play
+every opponent regardless and use their own weighting.
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+
+# The 8 rule bots that run cleanly on the Playground engine (run 1's pool).
+RULE_BOTS = [
+    ("v10", "rule:v10,noS", "lucario_v10"),
+    ("crustle", "rule:crustle", "crustle_v1"),
+    ("alakazam", "rule:alakazam5", "alakazam5"),
+    ("archaludon", "rule:archaludon", "archaludon_ex"),
+    ("dragapult", "rule:dragapult", "dragapult_ex"),
+    ("iono", "rule:iono", "iono"),
+    ("abomasnow", "rule:abomasnow", "mega_abomasnow_ex"),
+    ("lucario", "rule:lucario", "mega_lucario_ex"),
+]
+
+# Run 1 shipped the BC agent with three of its rules off; `wall` stayed on.
+RULES_OFF = "noChip,noSpread,noSrc"
+# Run 2 plays the net alone: every rule that is on by default is off.
+PURE_NET = "noChip,noSpread,noSrc,noWall"
+
+
+@dataclass(frozen=True)
+class Run:
+    name: str
+    deck: str                   # hero deck module in decks/
+    teacher_net: str            # BC net that plays the hero deck in teacher games
+    teacher_flags: str
+    opponents: list[tuple[str, str, str, int]] = field(default_factory=list)
+    mirror_weight: int = 8      # mirror games per teacher-game cycle
+    tag: str = ""               # teacher's archive name; default teacher_<run>
+
+    @property
+    def teacher_tag(self) -> str:
+        return self.tag or f"teacher_{self.name}"
+
+    @property
+    def teacher_spec(self) -> str:
+        return f"bc:{self.teacher_tag},net={self.teacher_net},{self.teacher_flags}"
+
+
+def _run1() -> Run:
+    return Run(name="run1", deck="grimmsnarl", teacher_net="out/policy_v5_s2.npz",
+               teacher_flags=RULES_OFF, tag="v5s2_grimmsnarl",
+               opponents=[(n, s, d, 3) for n, s, d in RULE_BOTS])
+
+
+# Run 2 (2026-12-04): Teal Mask Ogerpon ex. The meta decks are the strongest
+# proven lists of the census's top five non-Ogerpon archetypes (Nov 20 - Dec 3,
+# `census_decklist.py --pick best`), piloted by the all-seats BC net. Their
+# teacher-game weights split 24 games of a 64-game cycle by last-7-days share
+# (Dragapult 33%, Excadrill 21%, Lucario 9%, Alakazam 6%, Lopunny 4%); the rule
+# bots keep 3 each; the mirror is 16 = 25%, as in run 1.
+PILOT_NET = "out/policy_pg_all.npz"
+META = [
+    ("meta_dragapult", "dragapult_pg", 11),
+    ("meta_excadrill", "mega_excadrill_pg", 7),
+    ("meta_lucario", "mega_lucario_pg", 3),
+    ("meta_alakazam", "alakazam_pg", 2),
+    ("meta_lopunny", "mega_lopunny_pg", 1),
+]
+
+
+def _run2() -> Run:
+    # The teacher net is whichever BC net wins the Step 5 arena on Ogerpon;
+    # PTCG_TEACHER_NET overrides it for that arena and for reruns.
+    teacher = os.environ.get("PTCG_TEACHER_NET", "out/policy_pg_teacher.npz")
+    meta = [(n, f"bc:{n},net={PILOT_NET},{PURE_NET}", d, w) for n, d, w in META]
+    return Run(name="run2", deck="teal_mask_ogerpon_pg", teacher_net=teacher,
+               teacher_flags=PURE_NET,
+               opponents=[(n, s, d, 3) for n, s, d in RULE_BOTS] + meta,
+               mirror_weight=16)
+
+
+RUNS = {"run1": _run1, "run2": _run2}
+
+
+def get(name: str | None = None) -> Run:
+    """The run named here, else by PTCG_RUN, else run1 (the historical default)."""
+    name = name or os.environ.get("PTCG_RUN") or "run1"
+    if name not in RUNS:
+        raise SystemExit(f"unknown run {name!r}; known: {sorted(RUNS)}")
+    return RUNS[name]()
