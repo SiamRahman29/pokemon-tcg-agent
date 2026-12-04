@@ -23,6 +23,12 @@ model. Submitting is left to a person.
     python -X utf8 scripts/ppo_chain.py --parallel 4 \\
         --source siamrahman29/ptcg-ppo-s001 --until-cycle 300
 
+A new run uses its own `--prefix` (run 2: `ppo2`, kernels `ptcg-ppo2-*`, state
+under out/kaggle_out/ppo2-par/), and starts from its seed kernel:
+
+    python -X utf8 scripts/ppo_chain.py --parallel 4 --prefix ppo2 \
+        --source siamrahman29/ptcg-ppo2-seed --until-cycle 60
+
 After a reboot, `--source auto` resumes from whichever learner holds the
 latest finished cycle, waiting for one that is still running, and reuses
 collectors that already finished that cycle. `scripts/systemd/ppo-chain.service`
@@ -43,6 +49,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 USER = "siamrahman29"
 CODE_DS = f"{USER}/ptcg-teacher-code"
+# Kernel-name stem of a chain: kernels are ptcg-{JOB}-col{j} / -learn-{a,b} /
+# -s{k}, local state is out/kaggle_out/{JOB}-par, the lock {JOB}_chain.lock.
+# Run 1 used "ppo"; a new run takes its own (--prefix) so `--source auto`
+# can never pick up another run's learners.
+JOB = "ppo"
 # Time limits (s). Normal: collectors ~10 min, learner ~10 min, eval learner ~45.
 COLLECT_LIMIT = 45 * 60
 LEARN_LIMIT = 40 * 60
@@ -131,13 +142,13 @@ def latest_learner(stale_minutes: float) -> str:
     after a restart, when the last source is unknown."""
     best, best_cycle = "", -1
     for side in "ab":
-        slug = f"ptcg-ppo-learn-{side}"
+        slug = f"ptcg-{JOB}-learn-{side}"
         st = wait([slug], 60, seen_timeout=0, limit=stale_minutes * 60)[slug]
         if st == "TIMEOUT":
             log(f"{slug} still running after {stale_minutes:g} min; treating it as hung")
         if st != "COMPLETE":
             continue
-        cycle = pull(slug, ROOT / "out/kaggle_out/ppo-par/auto" / side).get("cycle")
+        cycle = pull(slug, ROOT / f"out/kaggle_out/{JOB}-par/auto" / side).get("cycle")
         if cycle is not None and cycle > best_cycle:
             best, best_cycle = f"{USER}/{slug}", cycle
     if not best:
@@ -149,11 +160,11 @@ def collectors_ready(state: dict, k: int) -> bool:
     """True when all K collectors already finished this state's cycle, so a
     restarted controller can go straight to the learner. The learner still
     checks cycle and model hash; a mismatch there falls back to collecting."""
-    slugs = [f"ptcg-ppo-col{j}" for j in range(k)]
+    slugs = [f"ptcg-{JOB}-col{j}" for j in range(k)]
     if any(v != "COMPLETE" for v in wait(slugs, 60, seen_timeout=0).values()):
         return False
     for j, slug in enumerate(slugs):
-        dest = ROOT / "out/kaggle_out/ppo-par/auto" / f"col{j}"
+        dest = ROOT / f"out/kaggle_out/{JOB}-par/auto" / f"col{j}"
         shutil.rmtree(dest, ignore_errors=True)
         dest.mkdir(parents=True)
         sh(["kaggle", "kernels", "output", f"{USER}/{slug}", "-p", str(dest),
@@ -170,13 +181,13 @@ def run_parallel(a) -> int:
     source = latest_learner(a.stale_minutes) if reuse else a.source
     k = a.parallel
     learner = 0
-    if source.split("/")[-1].startswith("ptcg-ppo-learn-"):
+    if source.split("/")[-1].startswith(f"ptcg-{JOB}-learn-"):
         learner = 1 if source.endswith("-a") else 0
     st = wait([source.split("/")[-1]], a.poll, seen_timeout=0)[source.split("/")[-1]]
     if st != "COMPLETE":
         log(f"source {source} ended {st}; chain not started")
         return 1
-    state = pull(source.split("/")[-1], ROOT / "out/kaggle_out/ppo-par/source")
+    state = pull(source.split("/")[-1], ROOT / f"out/kaggle_out/{JOB}-par/source")
     log(f"source {source} at cycle {state.get('cycle')}")
     if (state.get("cycle") or 0) >= a.until_cycle:
         log(f"already at cycle {state.get('cycle')} (until {a.until_cycle}); chain done")
@@ -188,10 +199,10 @@ def run_parallel(a) -> int:
         collect = (f"scripts/ppo_session.py --role collect --shards {k} --resume /kaggle/input "
                    f"--output out/ppo{{i}} --games {a.games} {a.extra}").strip()
         if reuse:
-            slugs = [f"ptcg-ppo-col{j}" for j in range(k)]
+            slugs = [f"ptcg-{JOB}-col{j}" for j in range(k)]
             log(f"cycle {cycle}: reusing {k} finished collectors")
         else:
-            slugs = [push(f"ppo-col{j}", [source],
+            slugs = [push(f"{JOB}-col{j}", [source],
                           collect.replace("--shards", f"--shard {j} --shards"))
                      for j in range(k)]
             log(f"cycle {cycle}: {k} collectors pushed")
@@ -203,14 +214,14 @@ def run_parallel(a) -> int:
             log(f"collectors failed: {failed}; retry {retry + 1}")
             for s in failed:
                 j = int(s.rsplit("col", 1)[1])
-                push(f"ppo-col{j}", [source],
+                push(f"{JOB}-col{j}", [source],
                      collect.replace("--shards", f"--shard {j} --shards"))
             done.update(wait(failed, a.poll, limit=COLLECT_LIMIT))
         if any(v != "COMPLETE" for v in done.values()):
             log(f"collectors failed twice: {done}; chain stopped")
             return 1
         t_col = time.time() - c0
-        name = f"ppo-learn-{'ab'[learner]}"
+        name = f"{JOB}-learn-{'ab'[learner]}"
         learn = (f"scripts/ppo_session.py --role learn --resume /kaggle/input "
                  f"--output out/ppo{{i}} --games {a.games} {a.extra}").strip()
         inputs = [source] + [f"{USER}/{s}" for s in slugs]
@@ -227,7 +238,7 @@ def run_parallel(a) -> int:
             log(f"{slug} ended {st}; retrying once")
             slug = push(name, inputs, learn)
             st = wait([slug], a.poll, limit=limit)[slug]
-        dest = ROOT / "out/kaggle_out/ppo-par" / f"c{(cycle or 0) + 1:04d}"
+        dest = ROOT / f"out/kaggle_out/{JOB}-par" / f"c{(cycle or 0) + 1:04d}"
         new = pull(slug, dest) if st == "COMPLETE" else {}
         if st != "COMPLETE" or new.get("cycle") is None:
             log(f"{slug} ended {st}; chain stopped")
@@ -252,10 +263,10 @@ def run_parallel(a) -> int:
 
 def run_sessions(a) -> int:
     k = a.first
-    source = a.init_kernel if k == 1 else f"{USER}/ptcg-ppo-s{k - 1:03d}"
+    source = a.init_kernel if k == 1 else f"{USER}/ptcg-{JOB}-s{k - 1:03d}"
     while True:
         flag = "--init" if k == 1 else "--resume"
-        slug = push(f"ppo-s{k:03d}", [source],
+        slug = push(f"{JOB}-s{k:03d}", [source],
                     f"scripts/ppo_session.py {flag} /kaggle/input --output out/ppo{{i}} "
                     f"--max-hours {a.hours} --games {a.games}")
         log(f"session {k} launched ({slug})")
@@ -279,6 +290,7 @@ def run_sessions(a) -> int:
 
 
 def main() -> int:
+    global JOB, CODE_DS
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--parallel", type=int, default=0,
@@ -300,12 +312,17 @@ def main() -> int:
                          "(env PPO_STALE_MINUTES)")
     ap.add_argument("--extra", default="",
                     help="parallel: extra ppo_session.py flags for every notebook (smoke tests)")
+    ap.add_argument("--prefix", default="ppo",
+                    help="kernel-name stem: ptcg-<prefix>-col0.. / -learn-a/b; also names "
+                         "the local state dir and lock (run 1: ppo, run 2: ppo2)")
+    ap.add_argument("--code-ds", default=CODE_DS, help="owner/slug of the code dataset")
     a = ap.parse_args()
+    JOB, CODE_DS = a.prefix, a.code_ds
     if a.parallel:
         if not a.source:
             ap.error("--parallel needs --source")
         # One controller at a time: a second one would push the same notebooks.
-        lock = open(ROOT / "out/kaggle_out/ppo_chain.lock", "w")
+        lock = open(ROOT / f"out/kaggle_out/{JOB}_chain.lock", "w")
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
