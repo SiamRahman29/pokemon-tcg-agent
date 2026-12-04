@@ -5,7 +5,9 @@ import csv as _csv
 from dataclasses import dataclass
 from pathlib import Path
 
-_DATA = Path(__file__).resolve().parents[1] / "data" / "EN_Card_Data.csv"
+# The R2 card table (ids up to 1431). It has one row per attack, so a card
+# can appear more than once; the first row names it.
+_DATA = Path(__file__).resolve().parents[1] / "data" / "EN_Card_Data_R2_full.csv"
 
 
 @dataclass(frozen=True)
@@ -32,9 +34,11 @@ def card_table() -> dict[int, CardInfo]:
                         cid = int(row["Card ID"])
                     except (KeyError, ValueError):
                         continue
+                    if cid in _CARD_CACHE:
+                        continue
                     _CARD_CACHE[cid] = CardInfo(
-                        cid, row.get("Card Name", "?"),
-                        row.get("Category", ""), row.get("Stage/Type", ""),
+                        cid, row.get("Card Name", "?"), row.get("Category", ""),
+                        row.get("Stage (Pokémon)/Type (Energy and Trainer)", ""),
                         row.get("HP", ""), row.get("Type", ""))
     return _CARD_CACHE
 
