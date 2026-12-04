@@ -29,7 +29,12 @@ every finished game readable. The card-info table the fork's extractor needs
 (`card_metadata.json`) is the Playground's 1,431 cards and matches this engine
 field for field; it is not written per shard.
 
-Opponents come from `--mix` (a named cycle, see MIXES) or a single `--opp`.
+Opponents come from `--mix` (a named cycle, see `mixes`) or a single `--opp`.
+The hero deck, the teacher net and the `wide` cycle come from the run in
+`scripts/run_config.py` (`--run`, or PTCG_RUN; run1 by default).
+
+    PTCG_RUN=run2 python -X utf8 scripts/teacher_games.py --mix wide --games 7500 \\
+        --shard 0 --archive out/teacher/s0.jsonl.gz
 
     # one Kaggle shard: 7,500 games of the wide mix, ids from 1,000,000
     python -X utf8 scripts/teacher_games.py --mix wide --games 7500 \\
@@ -70,9 +75,8 @@ from ptcg.env import harness, sdk  # noqa: E402
 sdk.load()
 
 from arena import build_agent, resolve_deck  # noqa: E402
+import run_config  # noqa: E402
 
-TEACHER = "v5s2_grimmsnarl"
-RULES_OFF = "noChip,noSpread,noSrc"   # == build_submission.py --no-rules
 SELF = "self"
 # Not part of the fork's observation: the harness's clock, and the engine's
 # encoded search snapshot (21% of an observation's bytes, read by nothing in
@@ -80,22 +84,16 @@ SELF = "self"
 DROP = {"remainingOverageTime", "search_begin_input"}
 _CALLS = itertools.count()            # global call order, to merge mirror seats
 
-# A mix is a cycle of (opponent spec, opponent deck, games per cycle).
-# `wide` (chosen 2026-11-24): 25% mirror, 75% split evenly over the 8 rule
-# bots that run cleanly on the Playground engine. Cycle = 8 + 8*3 = 32 games.
-MIXES = {
-    "wide": [
-        (SELF, "grimmsnarl", 8),
-        ("rule:v10,noS", "lucario_v10", 3),
-        ("rule:crustle", "crustle_v1", 3),
-        ("rule:alakazam5", "alakazam5", 3),
-        ("rule:archaludon", "archaludon_ex", 3),
-        ("rule:dragapult", "dragapult_ex", 3),
-        ("rule:iono", "iono", 3),
-        ("rule:abomasnow", "mega_abomasnow_ex", 3),
-        ("rule:lucario", "mega_lucario_ex", 3),
-    ],
-}
+
+
+def mixes(run: run_config.Run, deck: str) -> dict[str, list[tuple[str, str, int]]]:
+    """A mix is a cycle of (opponent spec, opponent deck, games per cycle).
+
+    `wide` (chosen 2026-11-24): 25% mirror on the hero deck, the rest over the
+    run's opponents at their weights. Run 1: 8 + 8*3 = 32 games, the 8 rule
+    bots evenly. Run 2 adds the census meta decks (run_config.py)."""
+    return {"wide": [(SELF, deck, run.mirror_weight)]
+            + [(spec, d, w) for _, spec, d, w in run.opponents]}
 
 
 class Teacher:
@@ -143,7 +141,8 @@ def md5(path: Path) -> str:
 def schedule(args) -> list[tuple[str, str]]:
     """One cycle of (opponent spec, opponent deck), repeated over the games."""
     if args.mix:
-        return [(spec, deck) for spec, deck, k in MIXES[args.mix] for _ in range(k)]
+        return [(spec, deck) for spec, deck, k in mixes(args.run_cfg, args.deck)[args.mix]
+                for _ in range(k)]
     return [(args.opp, args.deck_b or args.deck)]
 
 
@@ -195,10 +194,11 @@ def play_one(gid: int, tseat: int, spec: str, deck_a_name: str, deck_a: list[int
 def main() -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--net", default="out/policy_v5_s2.npz")
-    ap.add_argument("--deck", default="grimmsnarl")
+    ap.add_argument("--run", default=None, help="run_config entry (default: PTCG_RUN or run1)")
+    ap.add_argument("--net", default=None, help="teacher net (default: the run's)")
+    ap.add_argument("--deck", default=None, help="hero deck module (default: the run's)")
     who = ap.add_mutually_exclusive_group(required=True)
-    who.add_argument("--mix", choices=sorted(MIXES), help="named opponent cycle")
+    who.add_argument("--mix", choices=["wide"], help="named opponent cycle")
     who.add_argument("--opp", help=f"one arena spec for the opponent, or `{SELF}`")
     ap.add_argument("--deck-b", default=None,
                     help="with --opp: the opponent's deck module (default: --deck)")
@@ -209,9 +209,12 @@ def main() -> int:
     ap.add_argument("--archive", required=True, help="output .jsonl.gz")
     ap.add_argument("--report", type=int, default=250)
     args = ap.parse_args()
+    run = args.run_cfg = run_config.get(args.run)
+    args.net = args.net or run.teacher_net
+    args.deck = args.deck or run.deck
 
     model = md5(ROOT / args.net)
-    spec = f"bc:{TEACHER},net={args.net},{RULES_OFF}"
+    spec = f"bc:{run.teacher_tag},net={args.net},{run.teacher_flags}"
     deck_a_name, deck_a = resolve_deck(args.deck)
     cycle = schedule(args)
     out = ROOT / args.archive
