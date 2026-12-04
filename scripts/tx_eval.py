@@ -15,6 +15,14 @@ above 0.5.
     python -X utf8 scripts/tx_eval.py --model out/tx_model/model.npz \\
         --shard 0 --shards 4 --out out/tx_eval/s0
     python -X utf8 scripts/tx_eval.py --summarize out/tx_eval
+
+`--agent SPEC` evaluates any arena agent instead of a Transformer, e.g. a BC
+candidate for the teacher; with PTCG_TEACHER_NET set to the other candidate the
+`teacher` matchup is their head-to-head on the hero deck:
+
+    PTCG_RUN=run2 PTCG_TEACHER_NET=out/policy_pg_all.npz python -X utf8 scripts/tx_eval.py \
+        --agent "bc:oger,net=out/policy_pg_oger.npz,noChip,noSpread,noSrc,noWall" \
+        --shard 0 --shards 4 --out out/bc_eval/oger/s0
 """
 from __future__ import annotations
 
@@ -55,14 +63,16 @@ def resolve(path: str) -> str:
 
 
 def play(args) -> int:
-    args.model = resolve(args.model)
+    if args.model:
+        args.model = resolve(args.model)
+    me = args.agent or f"tx:{args.model}"
     if args.distilled:
         args.distilled = resolve(args.distilled)
     out = ROOT / args.out
     out.mkdir(parents=True, exist_ok=True)
     # Which archived agent is the one under test. Needed because in the
     # `distilled` matchup BOTH agents are `tx:` models.
-    (out / "meta.json").write_text(json.dumps(dict(model=f"tx:{args.model}")) + "\n")
+    (out / "meta.json").write_text(json.dumps(dict(model=me)) + "\n")
     rc = 0
     matchups = list(MATCHUPS)
     if args.distilled:
@@ -73,7 +83,7 @@ def play(args) -> int:
         if n == 0:
             continue
         cmd = [sys.executable, "-X", "utf8", str(ROOT / "scripts/arena.py"), "play",
-               f"tx:{args.model}", spec, "--deck-a", DECK, "--deck-b", deck,
+               me, spec, "--deck-a", DECK, "--deck-b", deck,
                "--matches", str(n), "--archive", str(out / f"{tag}.jsonl")]
         r = subprocess.run(cmd, capture_output=True, text=True)
         tail = [l for l in r.stdout.splitlines() if "score=" in l]
@@ -121,6 +131,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", help="exported .npz (repo-relative or absolute), or a directory holding one")
+    ap.add_argument("--agent", help="evaluate this arena spec instead of a tx model")
     ap.add_argument("--distilled", help="also play this .npz head-to-head (PPO checkpoints)")
     ap.add_argument("--scale", type=float, default=1.0,
                     help="multiply every matchup's match count (smoke tests)")
@@ -131,8 +142,8 @@ def main() -> int:
     a = ap.parse_args()
     if a.summarize:
         return summarize(a)
-    if not (a.model and a.out):
-        ap.error("--model and --out are required to play")
+    if not ((a.model or a.agent) and a.out):
+        ap.error("--model (or --agent) and --out are required to play")
     return play(a)
 
 
