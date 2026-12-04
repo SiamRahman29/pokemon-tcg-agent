@@ -1,0 +1,410 @@
+<meta name="dash-one-writer">
+<meta name="dash-form" content="dashboard">
+<style>
+.mc { display: flex; flex-direction: column; gap: var(--cds-gap-xl); font-family: var(--font-anthropic-sans); color: var(--color-fg); }
+.mc h1 { font-family: var(--font-anthropic-serif); font-weight: 400; font-size: var(--cds-font-size-title); margin: 0; }
+.mc h2 { font-size: var(--cds-font-size-heading); font-weight: var(--cds-font-weight-medium); margin: 0 0 var(--cds-gap-xs); }
+.mc .lede { max-width: 72ch; margin: var(--cds-gap-sm) 0 0; line-height: 1.5; }
+.mc .sub { color: var(--color-fg-muted); font-size: var(--cds-font-size-caption); margin: 0 0 var(--cds-gap-md); max-width: 78ch; line-height: 1.45; }
+.mc .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: var(--cds-gap-md); }
+.mc .card { background: var(--color-panel); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); padding: var(--cds-pad-lg); }
+.mc .kpi-label { color: var(--color-fg-muted); font-size: var(--cds-font-size-caption); }
+.mc .kpi-value { font-family: var(--font-anthropic-serif); font-weight: 400; font-size: var(--cds-font-size-title); font-variant-numeric: tabular-nums; margin: var(--cds-gap-xs) 0; }
+.mc .kpi-note { color: var(--color-fg-muted); font-size: var(--cds-font-size-caption); }
+.mc .chart { position: relative; min-height: 300px; }
+.mc .chart.tall { min-height: 360px; }
+.mc .legend { display: flex; flex-wrap: wrap; gap: var(--cds-gap-xs) var(--cds-gap-md); font-size: var(--cds-font-size-caption); margin-top: var(--cds-gap-sm); color: var(--cds-text-secondary); }
+.mc .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
+.mc .tip { position: absolute; pointer-events: none; background: var(--cds-surface-popover); border: 1px solid var(--cds-border); box-shadow: var(--cds-shadow-popover); border-radius: var(--cds-radius); padding: var(--cds-pad-sm); font-size: var(--cds-font-size-caption); white-space: nowrap; z-index: 2; }
+.mc .tip b { font-weight: var(--cds-font-weight-medium); }
+.mc svg text { fill: var(--cds-text-secondary); font-size: var(--cds-font-size-caption); }
+.mc svg text.on-cell { fill: var(--color-fg); }
+.mc .axis path, .mc .axis line { stroke: var(--cds-chart-axis); }
+.mc .grid line { stroke: var(--cds-chart-grid); }
+.mc .tbl-wrap { overflow-x: auto; }
+.mc table { border-collapse: collapse; width: 100%; font-size: var(--cds-font-size-body); font-variant-numeric: tabular-nums; }
+.mc th, .mc td { text-align: left; padding: var(--cds-pad-xs) var(--cds-pad-sm); border-bottom: 1px solid var(--color-border-line); white-space: nowrap; }
+.mc th { color: var(--color-fg-muted); font-weight: var(--cds-font-weight-medium); font-size: var(--cds-font-size-caption); }
+.mc .num { text-align: right; }
+.mc .pool-no { color: var(--color-bad); }
+.mc .pool-yes { color: var(--color-ok); }
+.mc .err { color: var(--color-bad); font-size: var(--cds-font-size-caption); }
+.mc details { color: var(--color-fg-muted); font-size: var(--cds-font-size-caption); line-height: 1.5; max-width: 80ch; }
+.mc details summary { cursor: pointer; color: var(--color-fg); }
+</style>
+
+<div class="mc">
+  <header id="top">
+    <h1>PTCG Playground meta, Nov 27 – Dec 3</h1>
+    <p class="lede">Over <b class="dash-skeleton" data-draw="cell" data-source="summary" data-field="matches" data-row="0" data-fmt="int">—</b> best-of-3 matches between top-rated agents, Dragapult ex fell from <b class="dash-skeleton" data-draw="cell" data-source="share_by_day" data-field="share" data-where="date=2026-11-27&amp;archetype=Dragapult ex" data-fmt="pct">—</b> to <b class="dash-skeleton" data-draw="cell" data-source="share_by_day" data-field="share" data-where="date=2026-12-03&amp;archetype=Dragapult ex" data-fmt="pct">—</b> of decks played. Teal Mask Ogerpon ex rose from <b class="dash-skeleton" data-draw="cell" data-source="share_by_day" data-field="share" data-where="date=2026-11-27&amp;archetype=Teal Mask Ogerpon ex" data-fmt="pct">—</b> to <b class="dash-skeleton" data-draw="cell" data-source="share_by_day" data-field="share" data-where="date=2026-12-03&amp;archetype=Teal Mask Ogerpon ex" data-fmt="pct">—</b>, and Mega Lucario ex from <b class="dash-skeleton" data-draw="cell" data-source="share_by_day" data-field="share" data-where="date=2026-11-27&amp;archetype=Mega Lucario ex" data-fmt="pct">—</b> to <b class="dash-skeleton" data-draw="cell" data-source="share_by_day" data-field="share" data-where="date=2026-12-03&amp;archetype=Mega Lucario ex" data-fmt="pct">—</b>. Two of the three most played decks, Teal Mask Ogerpon ex and Mega Excadrill ex, have no bot in our PPO opponent pool, and no team in the feed plays our Grimmsnarl deck.</p>
+  </header>
+
+  <section class="kpis" id="kpis">
+    <div class="card">
+      <div class="kpi-label">Matches in the feed</div>
+      <div class="kpi-value dash-skeleton" data-draw="cell" data-source="summary" data-field="matches" data-row="0" data-fmt="int">—</div>
+      <div class="kpi-note"><span class="dash-skeleton" data-draw="cell" data-source="summary" data-field="games" data-row="0" data-fmt="int">—</span> games, 7 days</div>
+    </div>
+    <div class="card">
+      <div class="kpi-label">Archetypes seen</div>
+      <div class="kpi-value dash-skeleton" data-draw="cell" data-source="summary" data-field="archetypes_seen" data-row="0" data-fmt="int">—</div>
+      <div class="kpi-note">named by each deck's main Pokémon</div>
+    </div>
+    <div class="card">
+      <div class="kpi-label">First player wins</div>
+      <div class="kpi-value dash-skeleton" data-draw="cell" data-source="summary" data-field="first_player_win_rate" data-row="0" data-fmt="pct">—</div>
+      <div class="kpi-note">of games, all decks</div>
+    </div>
+    <div class="card">
+      <div class="kpi-label">Our rank (Scio)</div>
+      <div class="kpi-value"><span class="dash-skeleton" data-draw="cell" data-source="summary" data-field="our_rank" data-row="0" data-fmt="int">—</span></div>
+      <div class="kpi-note">of <span class="dash-skeleton" data-draw="cell" data-source="summary" data-field="ladder_teams" data-row="0" data-fmt="int">—</span> teams at <span class="dash-skeleton" data-draw="cell" data-source="summary" data-field="our_score" data-row="0" data-fmt="num1">—</span>; ladder median <span class="dash-skeleton" data-draw="cell" data-source="summary" data-field="ladder_median" data-row="0" data-fmt="num1">—</span></div>
+    </div>
+  </section>
+
+  <section id="trend">
+    <h2>Dragapult is fading; Ogerpon and Lucario are taking its place</h2>
+    <p class="sub">Share of all decks played each day, eight most played archetypes. Each match has two decks, so the shares in a day add up to 100%.</p>
+    <div class="card">
+      <div class="chart" data-draw="share-chart" data-source="share_by_day archetypes"></div>
+      <div class="legend" data-draw="share-legend" data-source="archetypes"></div>
+    </div>
+  </section>
+
+  <section id="archetypes">
+    <h2>Every archetype over the week</h2>
+    <p class="sub">Win rates count only games against a different archetype (mirrors are always 50%). The interval is a 95% Wilson interval on the game win rate. “Lists” is how many different 60-card lists were played; most archetypes are one or two shared lists.</p>
+    <div class="card tbl-wrap">
+      <table data-source="archetypes" data-row-key="archetype">
+        <thead><tr>
+          <th data-field="archetype">Archetype</th>
+          <th class="num" data-field="share">Share</th>
+          <th class="num" data-field="game_win_rate">Game win</th>
+          <th class="num">95% interval</th>
+          <th class="num" data-field="match_win_rate">Match win</th>
+          <th class="num" data-field="teams">Teams</th>
+          <th class="num" data-field="distinct_lists">Lists</th>
+          <th data-field="best_team">Highest-rated pilot</th>
+          <th class="num" data-field="best_team_score">Score</th>
+          <th data-field="in_our_pool">In our PPO pool</th>
+        </tr></thead>
+        <tbody data-draw="arch-rows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="bands">
+    <h2>The very top plays a different meta</h2>
+    <p class="sub">Share of decks by the rating of the weaker agent in each match, at the time it was played. Above 1,400, Ogerpon and Lucario make up most decks and Mega Excadrill ex almost disappears. Point at a bar for its win rate.</p>
+    <div class="card">
+      <div class="chart tall" data-draw="band-chart" data-source="bands archetypes"></div>
+    </div>
+  </section>
+
+  <section id="matchups">
+    <h2>Matchups</h2>
+    <p class="sub">Game win rate of the row's deck against the column's, eight most played archetypes; columns are numbered as the rows. Cells with fewer than 30 games are left blank.</p>
+    <div class="card">
+      <div class="chart tall" data-draw="mu-chart" data-source="matchups archetypes"></div>
+    </div>
+  </section>
+
+  <section id="teams">
+    <h2>Top teams and what they play</h2>
+    <p class="sub">Teams with at least 20 matches in the feed, by leaderboard score on Dec 4. Most top teams stick to one deck all week.</p>
+    <div class="card tbl-wrap">
+      <table data-source="teams" data-row-key="team">
+        <thead><tr>
+          <th data-field="team">Team</th>
+          <th class="num" data-field="lb_score">Score</th>
+          <th class="num" data-field="matches">Matches</th>
+          <th class="num" data-field="match_win_rate">Match win</th>
+          <th data-field="main_archetype">Main deck</th>
+          <th class="num" data-field="main_share">Of its decks</th>
+          <th data-field="other_archetypes">Also played</th>
+          <th class="num" data-field="days_seen">Days seen</th>
+        </tr></thead>
+        <tbody data-draw="team-rows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <details id="method">
+    <summary>How this was made, and what it leaves out</summary>
+    <p>Source: Kaggle's public daily Playground episode datasets for Nov 27 – Dec 3. Each day (about 21 GB of replays) was reduced on a Kaggle CPU notebook to one row per match: the two team names, both 60-card lists and the winner of each game.</p>
+    <p>Archetype names come from the full deck list: the Pokémon line the deck runs in the most copies, with evolved and ex lines breaking ties. When that line is not an ex but the deck evolves a Mega ex in multiples, the deck is named after the Mega and the engine goes in brackets, as in Mega Lopunny ex (Dudunsparce).</p>
+    <p>The daily feed only carries matches between highly rated agents, so these shares describe the top of the ladder, the level we want our bots and training data to reach. They are not the decks an agent at our rating meets.</p>
+    <p>“In our PPO pool” compares each archetype with the decks of the rule bots in run 1's opponent pool, labelled the same way.</p>
+  </details>
+</div>
+
+<script>
+window.mcFmt = {
+  pct: d3.format('.1%'), pct0: d3.format('.0%'), int: d3.format(','), num1: d3.format(',.1f')
+};
+window.mcState = (...ids) => {
+  const st = ids.map((id) => dash.data(id).status);
+  if (st.every((s) => s === 'ok')) return 'ok';
+  if (st.includes('error') || st.includes('missing')) return 'error';
+  if (st.includes('loading')) return 'loading';
+  return 'wait';
+};
+window.mcSettle = (el, state) => { if (state !== 'loading') el.classList.remove('dash-skeleton'); };
+window.mcFail = (el, msg) => {
+  const p = document.createElement('p'); p.className = 'err'; p.textContent = msg; el.replaceChildren(p);
+};
+window.mcTop = (n) => dash.data('archetypes').data.slice(0, n).map((r) => r.archetype);
+window.mcColor = (i) => dash.colors[i % dash.colors.length];
+
+dash.draw('cell', (el) => {
+  const src = el.dataset.source;
+  const st = mcState(src);
+  mcSettle(el, st);
+  if (st !== 'ok') { el.textContent = '—'; return; }
+  const rows = dash.data(src).data;
+  let row;
+  if (el.dataset.row != null) row = rows[+el.dataset.row];
+  else {
+    const conds = (el.dataset.where || '').split('&').filter(Boolean)
+      .map((p) => p.split('=').map(decodeURIComponent));
+    row = rows.find((r) => conds.every(([k, v]) => String(r[k]) === v));
+  }
+  const v = row ? row[el.dataset.field] : null;
+  if (v == null) { el.textContent = '—'; return; }
+  const f = mcFmt[el.dataset.fmt];
+  el.textContent = f ? f(+v) : String(v);
+});
+
+dash.draw('share-chart', (el) => {
+  const st = mcState('share_by_day', 'archetypes');
+  if (st === 'error') return mcFail(el, 'The daily shares did not load.');
+  if (st !== 'ok') { el.textContent = '—'; return; }
+  const names = mcTop(8);
+  const parse = d3.utcParse('%Y-%m-%d');
+  const rows = dash.data('share_by_day').data;
+  const series = names.map((n, i) => ({
+    name: n, color: mcColor(i),
+    pts: rows.filter((r) => r.archetype === n)
+      .map((r) => ({ date: parse(r.date), share: +r.share }))
+      .sort((a, b) => a.date - b.date),
+  }));
+  const dates = series[0].pts.map((p) => p.date);
+  const W = el.clientWidth || 600, H = 300, m = { t: 10, r: 16, b: 28, l: 44 };
+  el.replaceChildren();
+  const svg = d3.select(el).append('svg').attr('width', W).attr('height', H)
+    .attr('role', 'img').attr('aria-label', 'Line chart of each archetype’s share of decks by day, Nov 27 to Dec 3');
+  const x = d3.scaleUtc().domain(d3.extent(dates)).range([m.l, W - m.r]);
+  const y = d3.scaleLinear().domain([0, d3.max(series, (s) => d3.max(s.pts, (p) => p.share)) * 1.08]).nice().range([H - m.b, m.t]);
+  svg.append('g').attr('class', 'grid').attr('transform', `translate(${m.l},0)`)
+    .call(d3.axisLeft(y).ticks(5).tickSize(-(W - m.l - m.r)).tickFormat(''))
+    .call((g) => g.select('.domain').remove());
+  svg.append('g').attr('class', 'axis').attr('transform', `translate(0,${H - m.b})`)
+    .call(d3.axisBottom(x).tickValues(dates).tickFormat(d3.utcFormat(W < 460 ? '%d' : '%b %d')));
+  svg.append('g').attr('class', 'axis').attr('transform', `translate(${m.l},0)`)
+    .call(d3.axisLeft(y).ticks(5).tickFormat(d3.format('.0%')));
+  const line = d3.line().x((p) => x(p.date)).y((p) => y(p.share));
+  for (const s of series) {
+    svg.append('path').attr('d', line(s.pts)).attr('fill', 'none').attr('stroke-width', 2).style('stroke', s.color);
+    svg.append('g').selectAll('circle').data(s.pts).join('circle')
+      .attr('cx', (p) => x(p.date)).attr('cy', (p) => y(p.share)).attr('r', 3).style('fill', s.color);
+  }
+  const guide = svg.append('line').attr('y1', m.t).attr('y2', H - m.b)
+    .style('stroke', 'var(--cds-chart-reference)').attr('visibility', 'hidden');
+  const tip = document.createElement('div'); tip.className = 'tip'; tip.hidden = true; el.appendChild(tip);
+  const show = (ev) => {
+    const [px] = d3.pointer(ev, svg.node());
+    const t = x.invert(px);
+    const i = d3.leastIndex(dates, (d) => Math.abs(d - t));
+    const date = dates[i];
+    guide.attr('x1', x(date)).attr('x2', x(date)).attr('visibility', 'visible');
+    const head = document.createElement('div'); const hb = document.createElement('b');
+    hb.textContent = d3.utcFormat('%b %d')(date); head.appendChild(hb);
+    const lines = series.map((s) => ({ s, p: s.pts[i] })).filter((o) => o.p)
+      .sort((a, b) => b.p.share - a.p.share).map(({ s, p }) => {
+        const r = document.createElement('div'); const sw = document.createElement('span');
+        sw.className = 'sw'; sw.style.background = s.color;
+        r.append(sw, `${s.name}  ${d3.format('.1%')(p.share)}`); return r;
+      });
+    tip.replaceChildren(head, ...lines);
+    tip.hidden = false;
+    const left = x(date) + 12 + tip.offsetWidth > W ? x(date) - tip.offsetWidth - 12 : x(date) + 12;
+    tip.style.left = Math.max(0, left) + 'px'; tip.style.top = m.t + 'px';
+  };
+  svg.append('rect').attr('x', m.l).attr('y', m.t).attr('width', W - m.l - m.r).attr('height', H - m.t - m.b)
+    .attr('fill', 'transparent')
+    .on('pointermove', show).on('pointerdown', show)
+    .on('pointerleave', () => { tip.hidden = true; guide.attr('visibility', 'hidden'); });
+});
+
+dash.draw('share-legend', (el) => {
+  if (mcState('archetypes') !== 'ok') { el.replaceChildren(); return; }
+  el.replaceChildren(...mcTop(8).map((n, i) => {
+    const s = document.createElement('span'); const sw = document.createElement('span');
+    sw.className = 'sw'; sw.style.background = mcColor(i); s.append(sw, n); return s;
+  }));
+});
+
+dash.draw('arch-rows', (tb) => {
+  const st = mcState('archetypes');
+  if (st !== 'ok') {
+    const tr = document.createElement('tr'); const td = document.createElement('td'); td.colSpan = 10;
+    td.textContent = st === 'error' ? 'The archetype table did not load.' : '—';
+    if (st === 'error') td.className = 'err';
+    tr.appendChild(td); tb.replaceChildren(tr); return;
+  }
+  const f = mcFmt;
+  tb.replaceChildren(...dash.data('archetypes').data.map((r) => {
+    const tr = document.createElement('tr');
+    const cells = [
+      [r.archetype, ''],
+      [f.pct(r.share), 'num'],
+      [r.game_win_rate == null ? '—' : f.pct(r.game_win_rate), 'num'],
+      [`${f.pct(r.ci_low)} – ${f.pct(r.ci_high)}`, 'num'],
+      [r.match_win_rate == null ? '—' : f.pct(r.match_win_rate), 'num'],
+      [f.int(r.teams), 'num'],
+      [f.int(r.distinct_lists), 'num'],
+      [r.best_team ?? '—', ''],
+      [r.best_team_score == null ? '—' : f.num1(r.best_team_score), 'num'],
+      [r.in_our_pool, r.in_our_pool === 'no' ? 'pool-no' : 'pool-yes'],
+    ];
+    for (const [text, cls] of cells) {
+      const td = document.createElement('td'); td.textContent = text; if (cls) td.className = cls; tr.appendChild(td);
+    }
+    return tr;
+  }));
+});
+
+dash.draw('team-rows', (tb) => {
+  const st = mcState('teams');
+  if (st !== 'ok') {
+    const tr = document.createElement('tr'); const td = document.createElement('td'); td.colSpan = 8;
+    td.textContent = st === 'error' ? 'The team table did not load.' : '—';
+    if (st === 'error') td.className = 'err';
+    tr.appendChild(td); tb.replaceChildren(tr); return;
+  }
+  const f = mcFmt;
+  tb.replaceChildren(...dash.data('teams').data.slice(0, 25).map((r) => {
+    const tr = document.createElement('tr');
+    const cells = [
+      [r.team, ''], [r.lb_score == null ? '—' : f.num1(r.lb_score), 'num'], [f.int(r.matches), 'num'],
+      [f.pct(r.match_win_rate), 'num'], [r.main_archetype, ''], [f.pct0(r.main_share), 'num'],
+      [r.other_archetypes || '—', ''], [f.int(r.days_seen), 'num'],
+    ];
+    for (const [text, cls] of cells) {
+      const td = document.createElement('td'); td.textContent = text; if (cls) td.className = cls; tr.appendChild(td);
+    }
+    return tr;
+  }));
+});
+
+dash.draw('band-chart', (el) => {
+  const st = mcState('bands', 'archetypes');
+  if (st === 'error') return mcFail(el, 'The rating-band shares did not load.');
+  if (st !== 'ok') { el.textContent = '—'; return; }
+  const names = mcTop(8);
+  const bands = ['1400+', '1250-1400', '<1250'];
+  const label = { '1400+': 'Weaker agent 1,400+', '1250-1400': '1,250 – 1,400', '<1250': 'Below 1,250' };
+  const rows = dash.data('bands').data;
+  const get = (b, a) => rows.find((r) => r.band === b && r.archetype === a);
+  const W = el.clientWidth || 600;
+  el.replaceChildren();
+  const svg = d3.select(el).append('svg').attr('width', W).attr('role', 'img')
+    .attr('aria-label', 'Bar chart of each archetype’s share of decks in three rating bands');
+  // Row labels set the left margin, measured as drawn.
+  const probe = svg.append('g');
+  const widths = names.map((n) => probe.append('text').text(n).node().getComputedTextLength());
+  probe.remove();
+  const narrow = W < 560;
+  const labW = narrow ? 0 : Math.ceil(d3.max(widths)) + 12;
+  const colGap = 12, cols = bands.length;
+  const colW = (W - labW - colGap * (cols - 1)) / cols;
+  const rowH = 24, head = 22, rowBlock = narrow ? rowH + 16 : rowH;
+  const H = head + names.length * rowBlock + 4;
+  svg.attr('height', H);
+  const maxShare = d3.max(rows, (r) => +r.share) || 1;
+  const xs = d3.scaleLinear().domain([0, maxShare]).range([0, colW - 44]);
+  const tip = document.createElement('div'); tip.className = 'tip'; tip.hidden = true; el.appendChild(tip);
+  bands.forEach((b, bi) => {
+    const x0 = labW + bi * (colW + colGap);
+    svg.append('text').attr('x', x0).attr('y', 14).text(label[b]);
+    names.forEach((a, ai) => {
+      const r = get(b, a); const share = r ? +r.share : 0;
+      const yTop = head + ai * rowBlock + (narrow ? 16 : 0);
+      if (narrow && bi === 0) svg.append('text').attr('x', 0).attr('y', yTop - 4).text(a);
+      const g = svg.append('g');
+      g.append('rect').attr('x', x0).attr('y', yTop + 4).attr('height', rowH - 8)
+        .attr('width', Math.max(share > 0 ? 1 : 0, xs(share))).attr('rx', 2).style('fill', mcColor(ai));
+      g.append('text').attr('x', x0 + xs(share) + 4).attr('y', yTop + rowH / 2 + 4).text(d3.format('.1%')(share));
+      g.append('rect').attr('x', x0).attr('y', yTop).attr('width', colW).attr('height', rowH).attr('fill', 'transparent')
+        .on('pointermove pointerdown', (ev) => {
+          const [px, py] = d3.pointer(ev, el);
+          const t = document.createElement('b'); t.textContent = a;
+          const l1 = document.createElement('div'); l1.textContent = `${label[b]}: ${d3.format('.1%')(share)} of decks`;
+          const l2 = document.createElement('div');
+          l2.textContent = r && r.games >= 30 ? `Wins ${d3.format('.1%')(r.game_win_rate)} of ${d3.format(',')(r.games)} non-mirror games` : 'Too few games for a win rate';
+          tip.replaceChildren(t, l1, l2); tip.hidden = false;
+          const left = px + 12 + tip.offsetWidth > W ? px - tip.offsetWidth - 12 : px + 12;
+          tip.style.left = Math.max(0, left) + 'px'; tip.style.top = (py + 12) + 'px';
+        })
+        .on('pointerleave', () => { tip.hidden = true; });
+    });
+  });
+  if (!narrow) names.forEach((a, ai) => svg.append('text').attr('x', 0).attr('y', head + ai * rowH + rowH / 2 + 4).text(a));
+});
+
+dash.draw('mu-chart', (el) => {
+  const st = mcState('matchups', 'archetypes');
+  if (st === 'error') return mcFail(el, 'The matchup table did not load.');
+  if (st !== 'ok') { el.textContent = '—'; return; }
+  const names = mcTop(8);
+  const rows = dash.data('matchups').data;
+  const get = (a, b) => rows.find((r) => r.archetype === a && r.opponent === b);
+  const W = el.clientWidth || 600;
+  el.replaceChildren();
+  const svg = d3.select(el).append('svg').attr('width', W).attr('role', 'img')
+    .attr('aria-label', 'Heat map of game win rates between the eight most played archetypes');
+  const probe = svg.append('g');
+  const widths = names.map((n, i) => probe.append('text').text(`${i + 1}  ${n}`).node().getComputedTextLength());
+  probe.remove();
+  const narrow = W < 560;
+  const labW = narrow ? 0 : Math.ceil(d3.max(widths)) + 12;
+  const head = 22;
+  const listH = narrow ? names.length * 18 + 8 : 0;
+  const cell = Math.max(28, Math.min(64, (W - labW - (narrow ? 20 : 0)) / names.length));
+  const H = listH + head + cell * names.length + 4;
+  svg.attr('height', H);
+  if (narrow) names.forEach((n, i) => svg.append('text').attr('x', 0).attr('y', 14 + i * 18).text(`${i + 1}  ${n}`));
+  const top = listH + head;
+  names.forEach((n, j) => svg.append('text').attr('x', labW + j * cell + cell / 2).attr('y', listH + 14).attr('text-anchor', 'middle').text(j + 1));
+  const tip = document.createElement('div'); tip.className = 'tip'; tip.hidden = true; el.appendChild(tip);
+  names.forEach((a, i) => {
+    if (!narrow) svg.append('text').attr('x', 0).attr('y', top + i * cell + cell / 2 + 4).text(`${i + 1}  ${a}`);
+    else svg.append('text').attr('x', labW + names.length * cell + 4).attr('y', top + i * cell + cell / 2 + 4).text(i + 1);
+    names.forEach((b, j) => {
+      const r = get(a, b);
+      const x0 = labW + j * cell, y0 = top + i * cell;
+      const g = svg.append('g');
+      const ok = r && !r.mirror && r.games >= 30 && r.game_win_rate != null;
+      const rect = g.append('rect').attr('x', x0 + 1).attr('y', y0 + 1).attr('width', cell - 2).attr('height', cell - 2).attr('rx', 3);
+      if (a === b) rect.style('fill', 'var(--cds-chart-muted)').style('fill-opacity', 0.35);
+      else if (ok) {
+        const wr = +r.game_win_rate;
+        rect.style('fill', wr >= 0.5 ? 'var(--color-ok)' : 'var(--color-bad)').style('fill-opacity', Math.min(0.85, 0.08 + Math.abs(wr - 0.5) * 2.2));
+      } else rect.style('fill', 'transparent').style('stroke', 'var(--cds-chart-grid)');
+      if (ok) g.append('text').attr('class', 'on-cell').attr('x', x0 + cell / 2).attr('y', y0 + cell / 2 + 4)
+        .attr('text-anchor', 'middle').text(d3.format('.0%')(r.game_win_rate));
+      g.append('rect').attr('x', x0).attr('y', y0).attr('width', cell).attr('height', cell).attr('fill', 'transparent')
+        .on('pointermove pointerdown', (ev) => {
+          const [px, py] = d3.pointer(ev, el);
+          const t = document.createElement('b'); t.textContent = `${a} vs ${b}`;
+          const l = document.createElement('div');
+          l.textContent = a === b ? 'Mirror match' : ok ? `Wins ${d3.format('.1%')(r.game_win_rate)} of ${d3.format(',')(r.games)} games` : `Only ${r ? r.games : 0} games`;
+          tip.replaceChildren(t, l); tip.hidden = false;
+          const left = px + 12 + tip.offsetWidth > W ? px - tip.offsetWidth - 12 : px + 12;
+          tip.style.left = Math.max(0, left) + 'px'; tip.style.top = (py + 12) + 'px';
+        })
+        .on('pointerleave', () => { tip.hidden = true; });
+    });
+  });
+});
+</script>

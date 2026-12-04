@@ -86,3 +86,9 @@ out/colab/
 # Kaggle Dataset staging for --init nets: a copy of a net that already lives
 # in out/ or agents/sa/, plus its dataset-metadata.json. Regenerable.
 out/kaggle_init/
+
+# --- Meta census: per-day match rows, Kaggle job staging and logs (regenerable
+#     with scripts/census_launch.py) and the built dashboard page ---
+out/census/
+scripts/census_dash/season.html
+scripts/census_dash/season_check.js
