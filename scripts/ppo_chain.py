@@ -29,6 +29,10 @@ under out/kaggle_out/ppo2-par/), and starts from its seed kernel:
     python -X utf8 scripts/ppo_chain.py --parallel 4 --prefix ppo2 \
         --source siamrahman29/ptcg-ppo2-seed --until-cycle 60
 
+or, for a service that must survive reboots from the first cycle on,
+`--source auto --seed siamrahman29/ptcg-ppo2-seed`: the seed is used only
+while the run has no finished learner.
+
 After a reboot, `--source auto` resumes from whichever learner holds the
 latest finished cycle, waiting for one that is still running, and reuses
 collectors that already finished that cycle. `scripts/systemd/ppo-chain.service`
