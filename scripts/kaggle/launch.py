@@ -56,7 +56,7 @@ def _mounted(pattern):
     sys.exit(f"@ds:{{pattern}} matches no attached dataset")
 
 
-CMDS = [re.sub(r"@ds:(\S+)", lambda m: _mounted(m.group(1)), c) for c in CMDS]
+CMDS = [re.sub(r"@ds:(\\S+)", lambda m: _mounted(m.group(1)), c) for c in CMDS]
 THEN = {then!r}
 COLLECT = {collect!r}
 OUTFLAG = {outflag!r}
@@ -101,11 +101,23 @@ for c in CMDS:
     Path(REPO / c.split(OUTFLAG)[1].split()[0]).parent.mkdir(parents=True, exist_ok=True)
 
 env = dict(os.environ, PYTHONPATH=f"{{REPO}}/src:{{REPO}}/agents:{{REPO}}", PYTHONUNBUFFERED="1")
+
+
+def argv_env(c):
+    """Shell-style: leading NAME=value tokens set the command's environment."""
+    toks, extra = shlex.split(c), {{}}
+    while toks and re.match(r"^[A-Z_][A-Z0-9_]*=", toks[0]):
+        k, v = toks.pop(0).split("=", 1)
+        extra[k] = v
+    return [sys.executable, "-X", "utf8"] + toks, dict(env, **extra)
+
+
 procs = []
 for i, c in enumerate(CMDS):
     log = open(REPO / "out" / "logs" / f"{job}_s{{i}}.txt", "w")
-    procs.append((i, subprocess.Popen([sys.executable, "-X", "utf8"] + shlex.split(c),
-                                      cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT), log))
+    argv, cenv = argv_env(c)
+    procs.append((i, subprocess.Popen(argv, cwd=REPO, env=cenv, stdout=log,
+                                      stderr=subprocess.STDOUT), log))
     print(f"launched shard {{i}}", flush=True)
 
 rc = 0
@@ -127,8 +139,8 @@ for i, _, _ in procs:
 if THEN and rc == 0:
     log = open(REPO / "out" / "logs" / f"{job}_then.txt", "w")
     print("running --then:", THEN, flush=True)
-    p = subprocess.Popen([sys.executable, "-X", "utf8"] + shlex.split(THEN),
-                         cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT)
+    argv, cenv = argv_env(THEN)
+    p = subprocess.Popen(argv, cwd=REPO, env=cenv, stdout=log, stderr=subprocess.STDOUT)
     p.wait(); log.close()
     rc |= p.returncode
     print(f"then exit={{p.returncode}} t={{time.time()-t0:.0f}}s", flush=True)
