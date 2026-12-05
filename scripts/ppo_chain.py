@@ -136,13 +136,16 @@ def last_history(dest: Path) -> dict:
     return json.loads(lines[-1]) if lines else {}
 
 
-def latest_learner(stale_minutes: float) -> str:
+def latest_learner(stale_minutes: float, seed: str = "") -> str:
     """The learner whose finished output holds the highest cycle (waits up to
     `stale_minutes` for a running one first, then treats it as hung). Used
-    after a restart, when the last source is unknown."""
+    after a restart, when the last source is unknown. A run with no finished
+    learner yet starts from `seed`, so one service line covers its first start."""
     best, best_cycle = "", -1
     for side in "ab":
         slug = f"ptcg-{JOB}-learn-{side}"
+        if status(slug).startswith("UNKNOWN"):    # never pushed: a new run
+            continue
         st = wait([slug], 60, seen_timeout=0, limit=stale_minutes * 60)[slug]
         if st == "TIMEOUT":
             log(f"{slug} still running after {stale_minutes:g} min; treating it as hung")
@@ -151,6 +154,9 @@ def latest_learner(stale_minutes: float) -> str:
         cycle = pull(slug, ROOT / f"out/kaggle_out/{JOB}-par/auto" / side).get("cycle")
         if cycle is not None and cycle > best_cycle:
             best, best_cycle = f"{USER}/{slug}", cycle
+    if not best and seed:
+        log(f"no finished learner yet; starting from the seed {seed}")
+        return seed
     if not best:
         raise SystemExit("no finished learner to resume from")
     return best
@@ -178,7 +184,7 @@ def collectors_ready(state: dict, k: int) -> bool:
 
 def run_parallel(a) -> int:
     reuse = a.source == "auto"
-    source = latest_learner(a.stale_minutes) if reuse else a.source
+    source = latest_learner(a.stale_minutes, a.seed) if reuse else a.source
     k = a.parallel
     learner = 0
     if source.split("/")[-1].startswith(f"ptcg-{JOB}-learn-"):
@@ -298,6 +304,9 @@ def main() -> int:
     ap.add_argument("--source", default="",
                     help="parallel: kernel whose output holds the state to continue from, "
                          "or `auto` for the learner with the highest finished cycle")
+    ap.add_argument("--seed", default="",
+                    help="parallel, with --source auto: the seed kernel to start from "
+                         "while the run has no finished learner (run 2: ptcg-ppo2-seed)")
     ap.add_argument("--init-kernel", default=f"{USER}/ptcg-tx-train-v1",
                     help="sessions: kernel whose output holds the distilled model.pt")
     ap.add_argument("--first", type=int, default=1, help="sessions: session number to start at")
