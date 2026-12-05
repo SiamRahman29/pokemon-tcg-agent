@@ -56,7 +56,10 @@ NET_GLOBS = ["out/policy_v5*.npz", "out/policy_v4.npz", "out/policy_b7_ntum.npz"
              # E27: each round's policy is the NEXT round's --init, so a round
              # run on Kaggle needs its predecessor in the payload.
              "out/policy_e27_*.npz",
-             "out/policy_v5_s2_oger*.npz"]
+             "out/policy_v5_s2_oger*.npz",
+             # Run 2: the Playground BC nets (teacher candidates, the teacher
+             # chosen from them, and the meta-deck pilot).
+             "out/policy_pg_*.npz"]
 
 IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", ".git", "*.log")
 
