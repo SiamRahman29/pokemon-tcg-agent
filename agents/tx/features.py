@@ -35,8 +35,12 @@ from tx.contract import SCORE_TIE_TOLERANCE
 from tx.deck import DeckProfile
 
 WIDTH = 198
-MAX_TOKENS = 120
-MAX_OPTIONS = 100
+# 20 state tokens + options. Attention has no positional embedding, so the
+# cap is storage, not the model: extracted corpora keep a token count in uint8.
+# Run 1 capped options at 100; Ogerpon's main phase passes that with an Area
+# Zero bench (8 targets) times a hand of energy, so the cap is now 235.
+MAX_TOKENS = 255
+MAX_OPTIONS = MAX_TOKENS - 20
 CARD_FIELDS = 15
 ZONES = 10
 
@@ -68,7 +72,9 @@ class Encoder:
             version="scio-entity-transformer-v1",
             upstream="lucario-entity-transformer-v2",
             deck_profile=profile.profile_id,
-            width=WIDTH, max_tokens=MAX_TOKENS, max_options=MAX_OPTIONS,
+            # Run 1's caps, frozen: tokens are unchanged by the higher cap,
+            # and the contract id must stay stable so run-1 models still load.
+            width=WIDTH, max_tokens=120, max_options=100,
             board_slots=12, zone_slots=6, deck_slots=32,
             feature_width=self.layout.width,
             normalization="generic sign-log1p float32; card counts / 60",

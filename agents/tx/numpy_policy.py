@@ -19,7 +19,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from tx.contract import SCORE_TIE_TOLERANCE
-from tx.features import WIDTH, Encoder
+from tx.features import MAX_TOKENS, WIDTH, Encoder
 
 DIM, HEADS, LAYERS, FF = 128, 4, 6, 256
 HEAD_DIM = DIM // HEADS
@@ -92,8 +92,8 @@ class NumpyTransformer:
 
     def encode(self, x: NDArray[np.float32]) -> NDArray[np.float32]:
         """Return the final-normed hidden states; independent of the selection flags."""
-        if x.ndim != 2 or x.shape[1] != WIDTH or not 20 <= len(x) <= 120:
-            raise ValueError("Transformer supports 20-120 tokens of width 198")
+        if x.ndim != 2 or x.shape[1] != WIDTH or not 20 <= len(x) <= MAX_TOKENS:
+            raise ValueError(f"Transformer supports 20-{MAX_TOKENS} tokens of width {WIDTH}")
         valid = x[:, 0] != 0
         kind = x[:, 1].astype(np.int64)
         table = self.w["deck_embedding.weight"]

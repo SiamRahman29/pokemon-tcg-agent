@@ -11,6 +11,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from tx.contract import SCORE_TIE_TOLERANCE
+from tx.features import MAX_TOKENS
 
 ARCHITECTURE = dict(
     dim=128,
@@ -19,7 +20,7 @@ ARCHITECTURE = dict(
     ff=256,
     activation="gelu",
     norm_eps=1e-5,
-    max_tokens=120,
+    max_tokens=120,  # run 1's value, frozen: checkpoints compare this dict; see MAX_TOKENS
     value_head="global_distribution_51",
     parameters=980916,
 )
@@ -105,8 +106,8 @@ class ObservationTransformer(nn.Module):
         self, x: torch.Tensor, mask: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Return masked policy logits, expected Value, and the 51-bin value logits."""
-        if x.shape[1] > 120 or x.shape[1] < 20:
-            raise ValueError("Transformer supports 20–120 packed tokens")
+        if x.shape[1] > MAX_TOKENS or x.shape[1] < 20:
+            raise ValueError(f"Transformer supports 20–{MAX_TOKENS} packed tokens")
         valid = mask & x[:, :, 0].bool()
         kind = x[:, :, 1].long()
 
