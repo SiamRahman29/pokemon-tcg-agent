@@ -1004,6 +1004,7 @@ def export_npz(model: PolicyNet, path: Path, count_frac: np.ndarray,
                     out[f"adapter_{name}{n}_b"] = arr(mod.bias)
                     n += 1
             out[f"adapter_{name}_n"] = np.array([n], dtype=np.int64)
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(path, **out)
     print(f"exported -> {path}")
 
