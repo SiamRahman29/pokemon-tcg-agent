@@ -209,10 +209,27 @@ def build_agent(spec: str, deck: list[int],
         from tx.agent import TxAgent
         from tx.deck import engine_tables
 
-        path = spec.split(":", 1)[1]
+        path, *flags = spec.split(":", 1)[1].split(",")
         digest = hashlib.md5((ROOT / path).read_bytes()).hexdigest()[:8]
-        return f"tx:{path}#{digest}", TxAgent(list(deck), str(ROOT / path),
-                                              engine_tables()[0])
+        agent = TxAgent(list(deck), str(ROOT / path), engine_tables()[0])
+        if "legacy6" in flags:
+            # What every run-1 bundle shipped (58878222, 58941360, 59011757):
+            # the encoder raised on a board past 6 Pokemon and the bundle's
+            # wrapper then played its fallback, the first `minCount` options.
+            # Kept so the fix can be A/B'd against the live behaviour.
+            inner = agent
+
+            def agent(obs, _inner=inner):
+                sel = obs.get("select")
+                cur = obs.get("current") or {}
+                # The old encoder's board was the active slot (or an empty
+                # one) plus the whole bench, and it raised past 6.
+                if sel and any(1 + len(p.get("bench") or []) > 6
+                               for p in cur.get("players") or []):
+                    return list(range(max(sel.get("minCount", 0),
+                                          min(1, sel["maxCount"], len(sel["option"])))))
+                return _inner(obs)
+        return f"tx:{','.join([path] + flags)}#{digest}", agent
     if kind == "bc":
         # bc[:tag][,net=<path>] -- pure behavioral-clone policy agent. `net=`
         # pins this instance to a specific npz, so two candidate policies can
