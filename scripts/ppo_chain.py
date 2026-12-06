@@ -171,6 +171,8 @@ def collectors_ready(state: dict, k: int) -> bool:
     restarted controller can go straight to the learner. The learner still
     checks cycle and model hash; a mismatch there falls back to collecting."""
     slugs = [f"ptcg-{JOB}-col{j}" for j in range(k)]
+    if any(status(s).startswith("UNKNOWN") for s in slugs):   # never pushed: a new run
+        return False
     if any(v != "COMPLETE" for v in wait(slugs, 60, seen_timeout=0).values()):
         return False
     for j, slug in enumerate(slugs):
