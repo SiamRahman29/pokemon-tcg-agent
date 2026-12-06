@@ -59,7 +59,9 @@ NET_GLOBS = ["out/policy_v5*.npz", "out/policy_v4.npz", "out/policy_b7_ntum.npz"
              "out/policy_v5_s2_oger*.npz",
              # Run 2: the Playground BC nets (teacher candidates, the teacher
              # chosen from them, and the meta-deck pilot).
-             "out/policy_pg_*.npz"]
+             "out/policy_pg_*.npz",
+             # Common arena: frozen tx models from every run, ranked on one pool.
+             "out/arena_models/*.npz"]
 
 IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", ".git", "*.log")
 

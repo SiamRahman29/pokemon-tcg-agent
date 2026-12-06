@@ -72,18 +72,19 @@ def play(args) -> int:
     out.mkdir(parents=True, exist_ok=True)
     # Which archived agent is the one under test. Needed because in the
     # `distilled` matchup BOTH agents are `tx:` models.
-    (out / "meta.json").write_text(json.dumps(dict(model=me)) + "\n")
+    deck = args.deck or DECK
+    (out / "meta.json").write_text(json.dumps(dict(model=me, deck=deck)) + "\n")
     rc = 0
     matchups = list(MATCHUPS)
     if args.distilled:
         matchups.append(("distilled", f"tx:{args.distilled}", DECK, 1000))
-    for tag, spec, deck, matches in matchups:
+    for tag, spec, opp_deck, matches in matchups:
         matches = max(1, round(matches * args.scale))
         n = matches // args.shards + (args.shard < matches % args.shards)
         if n == 0:
             continue
         cmd = [sys.executable, "-X", "utf8", str(ROOT / "scripts/arena.py"), "play",
-               me, spec, "--deck-a", DECK, "--deck-b", deck,
+               me, spec, "--deck-a", deck, "--deck-b", opp_deck,
                "--matches", str(n), "--archive", str(out / f"{tag}.jsonl")]
         r = subprocess.run(cmd, capture_output=True, text=True)
         tail = [l for l in r.stdout.splitlines() if "score=" in l]
@@ -94,9 +95,12 @@ def play(args) -> int:
 
 def summarize(args) -> int:
     tally: dict[str, list[float]] = defaultdict(lambda: [0.0, 0])
+    decks: set[str] = set()
     for f in sorted((ROOT / args.summarize).rglob("*.jsonl")):
         tag = f.stem
-        model = json.loads((f.parent / "meta.json").read_text())["model"]
+        meta = json.loads((f.parent / "meta.json").read_text())
+        model = meta["model"]
+        decks.add(meta.get("deck", DECK))
         for line in f.open():
             r = json.loads(line)
             me = 0 if r["agent0"].startswith(model + "#") else 1
@@ -119,7 +123,11 @@ def summarize(args) -> int:
         print(f"{tag:<12}{n:>7}{p:>10.3f}   [{centre - half:.3f}, {centre + half:.3f}]"
               f"   {TEACHER_SCORE.get(tag, float('nan')):.3f}")
     gate = next((r for r in rows if r["opponent"] == "teacher"), None)
-    if gate:
+    if decks - {DECK}:
+        # Common arena: a model on another deck. Its `teacher` row is a cross-deck
+        # matchup, not the distillation gate.
+        print(f"\ncommon arena: {', '.join(sorted(decks))} on {RUN.name}'s pool (no gate)")
+    elif gate:
         verdict = "PASS" if gate["score"] >= GATE else "FAIL"
         print(f"\ngate: score vs the teacher {gate['score']:.3f} over {gate['games']} games, "
               f"bar {GATE} -> {verdict}")
@@ -132,6 +140,9 @@ def main() -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", help="exported .npz (repo-relative or absolute), or a directory holding one")
     ap.add_argument("--agent", help="evaluate this arena spec instead of a tx model")
+    ap.add_argument("--deck", help="deck the agent under test plays (default: the run's hero "
+                    "deck). Opponents keep their own decks, so a model from another run "
+                    "can be ranked on this run's pool: the common arena.")
     ap.add_argument("--distilled", help="also play this .npz head-to-head (PPO checkpoints)")
     ap.add_argument("--scale", type=float, default=1.0,
                     help="multiply every matchup's match count (smoke tests)")
