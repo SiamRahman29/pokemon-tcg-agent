@@ -72,13 +72,19 @@ def log(msg: str) -> None:
     print(f"{time.strftime('%m-%d %H:%M:%S')} {msg}", flush=True)
 
 
-def sh(cmd: list[str]) -> str:
-    r = subprocess.run(cmd, capture_output=True, text=True)
+def sh(cmd: list[str], timeout: int = 600) -> str:
+    """Run a command and return its output. The Kaggle CLI can block forever on
+    a dropped connection (one status call hung 4 h), so it gets a timeout; the
+    callers treat the empty answer as UNKNOWN and poll again."""
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return f"timed out after {timeout} s: {' '.join(cmd[:4])}"
     return (r.stdout or "") + (r.stderr or "")
 
 
 def status(slug: str) -> str:
-    out = sh(["kaggle", "kernels", "status", f"{USER}/{slug}"])
+    out = sh(["kaggle", "kernels", "status", f"{USER}/{slug}"], timeout=120)
     for word in ("COMPLETE", "ERROR", "CANCEL", "RUNNING", "QUEUED"):
         if word in out:
             return word
