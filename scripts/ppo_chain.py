@@ -62,6 +62,9 @@ JOB = "ppo"
 COLLECT_LIMIT = 45 * 60
 LEARN_LIMIT = 40 * 60
 EVAL_EXTRA = 90 * 60
+# A fresh seed's first learner also calibrates the learning rate (one trial
+# update per --rates value) before its real update.
+CALIBRATE_EXTRA = 60 * 60
 SMALL = r"ppo_state\.json|history\.jsonl|summary\.json|candidates|\.log$|logs/"
 
 
@@ -238,7 +241,8 @@ def run_parallel(a) -> int:
                  f"--output out/ppo{{i}} --games {a.games} {a.extra}").strip()
         inputs = [source] + [f"{USER}/{s}" for s in slugs]
         # An evaluation cycle's learner also plays ~4,600 games (~45 min).
-        limit = LEARN_LIMIT + (EVAL_EXTRA if ((cycle or 0) + 1) % 20 == 0 else 0)
+        limit = (LEARN_LIMIT + (EVAL_EXTRA if ((cycle or 0) + 1) % 20 == 0 else 0)
+                 + (CALIBRATE_EXTRA if not cycle else 0))
         slug = push(name, inputs, learn)
         st = wait([slug], a.poll, limit=limit)[slug]
         if st != "COMPLETE" and reuse:
