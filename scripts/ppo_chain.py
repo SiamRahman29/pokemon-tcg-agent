@@ -65,7 +65,7 @@ EVAL_EXTRA = 90 * 60
 # A fresh seed's first learner also calibrates the learning rate (one trial
 # update per --rates value) before its real update.
 CALIBRATE_EXTRA = 60 * 60
-SMALL = r"ppo_state\.json|history\.jsonl|summary\.json|candidates|\.log$|logs/"
+SMALL = r"ppo_state\.json|history\.jsonl|summary\.json|candidates|checkpoints|\.log$|logs/"
 
 
 def log(msg: str) -> None:
@@ -91,13 +91,16 @@ def status(slug: str) -> str:
     return "UNKNOWN: " + out.strip()[-200:]
 
 
-def push(job: str, inputs: list[str], cmd: str) -> str:
-    """Push a new version of kernel `ptcg-{job}`; retry transient API failures."""
+def push(job: str, inputs: list[str], cmd: str, gpu: bool = False) -> str:
+    """Push a new version of kernel `ptcg-{job}` (on a GPU machine with `gpu`);
+    retry transient API failures."""
     args = [sys.executable, "-X", "utf8", str(ROOT / "scripts/kaggle/launch.py"), "push",
             "--job", job, "--shards", "1", "--out-flag=--output", "--code-ds", CODE_DS,
             "--cmd", cmd, "--collect", "out/ppo0,out/logs"]
     for src in inputs:
         args += ["--kernel-input", src]
+    if gpu:
+        args.append("--gpu")
     for attempt in range(5):
         out = sh(args)
         if "successfully pushed" in out:
@@ -245,21 +248,31 @@ def run_parallel(a) -> int:
         name = f"{JOB}-learn-{'ab'[learner]}"
         learn = (f"scripts/ppo_session.py --role learn --resume /kaggle/input "
                  f"--output out/ppo{{i}} --games {a.games} {a.extra}").strip()
+        # The update runs on a GPU machine; the CPU-bound evaluation games do
+        # not (the learner saves the checkpoint for the common arena instead).
+        learn_gpu = f"{learn} --device cuda --no-eval"
         inputs = [source] + [f"{USER}/{s}" for s in slugs]
-        # An evaluation cycle's learner also plays ~4,600 games (~45 min).
-        limit = (LEARN_LIMIT + (EVAL_EXTRA if ((cycle or 0) + 1) % 20 == 0 else 0)
-                 + (CALIBRATE_EXTRA if not cycle else 0))
-        slug = push(name, inputs, learn)
-        st = wait([slug], a.poll, limit=limit)[slug]
+        # An evaluation cycle's CPU learner also plays ~4,600 games (~45 min).
+        eval_cycle = ((cycle or 0) + 1) % 20 == 0
+        limit = (LEARN_LIMIT + (CALIBRATE_EXTRA if not cycle else 0))
+        cpu_limit = limit + (EVAL_EXTRA if eval_cycle else 0)
+        if a.learner_gpu:
+            slug = push(name, inputs, learn_gpu, gpu=True)
+            st = wait([slug], a.poll, limit=limit)[slug]
+        else:
+            slug = push(name, inputs, learn)
+            st = wait([slug], a.poll, limit=cpu_limit)[slug]
         if st != "COMPLETE" and reuse:
             log(f"{slug} ended {st} on reused rollouts; collecting afresh")
             reuse = False
             continue
         reuse = False
         if st != "COMPLETE":
-            log(f"{slug} ended {st}; retrying once")
+            # A GPU learner that failed or sat queued retries on a CPU machine,
+            # which always starts; the result is the same update.
+            log(f"{slug} ended {st}; retrying once" + (" on CPU" if a.learner_gpu else ""))
             slug = push(name, inputs, learn)
-            st = wait([slug], a.poll, limit=limit)[slug]
+            st = wait([slug], a.poll, limit=cpu_limit)[slug]
         dest = ROOT / f"out/kaggle_out/{JOB}-par" / f"c{(cycle or 0) + 1:04d}"
         new = pull(slug, dest) if st == "COMPLETE" else {}
         if st != "COMPLETE" or new.get("cycle") is None:
@@ -272,6 +285,9 @@ def run_parallel(a) -> int:
             f"lr {new.get('learning_rate')}")
         if "eval" in h:
             log("eval: " + json.dumps({o: v["score"] for o, v in h["eval"].items()}))
+        if h.get("checkpoint"):
+            log(f"checkpoint cycle{new['cycle']:04d}.npz saved for the common arena "
+                f"({dest}/**/checkpoints)")
         # The state (with candidates/) carries over, so only this cycle's line counts.
         if h.get("candidate"):
             log(f"CANDIDATE beats the distilled model at cycle {new['cycle']}")
@@ -341,6 +357,9 @@ def main() -> int:
                     help="kernel-name stem: ptcg-<prefix>-col0.. / -learn-a/b; also names "
                          "the local state dir and lock (run 1: ppo, run 2: ppo2)")
     ap.add_argument("--code-ds", default=CODE_DS, help="owner/slug of the code dataset")
+    ap.add_argument("--learner-gpu", action="store_true",
+                    help="parallel: run each learner's update on a GPU notebook (collectors "
+                         "stay on CPU); evaluation cycles save a checkpoint instead of playing")
     a = ap.parse_args()
     JOB, CODE_DS = a.prefix, a.code_ds
     if a.parallel:

@@ -208,6 +208,18 @@ def load_model(path: Path):
     return model, payload
 
 
+def _to_cpu(obj):
+    """Copy every tensor in a nested optimizer state to the CPU (a GPU learner's
+    checkpoint must load on the CPU collectors)."""
+    if hasattr(obj, "cpu") and callable(obj.cpu):
+        return obj.cpu()
+    if isinstance(obj, dict):
+        return {k: _to_cpu(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return type(obj)(_to_cpu(v) for v in obj)
+    return obj
+
+
 def save_state(out: Path, state: dict, model, optimizer, payload: dict) -> None:
     import torch
 
@@ -217,7 +229,7 @@ def save_state(out: Path, state: dict, model, optimizer, payload: dict) -> None:
                                              "profile_id", "teacher_model_md5")},
                     format="scio-tx-checkpoint-v1", stage="ppo", cycle=state["cycle"],
                     state_dict={k: v.detach().cpu() for k, v in model.state_dict().items()},
-                    optimizer_state=optimizer.state_dict()), tmp)
+                    optimizer_state=_to_cpu(optimizer.state_dict())), tmp)
     tmp.replace(sd / "model.pt")
     (sd / "ppo_state.json").write_text(json.dumps(state, indent=1) + "\n")
 
@@ -296,7 +308,8 @@ def step(a, state: dict, model, optimizer, payload: dict, config: dict, data: di
     live = out / "tmp" / "live.npz"
     live.parent.mkdir(parents=True, exist_ok=True)
     c0 = time.time()
-    audit = audit_behavior(model, data, config["temperature"], sample=2000, seed=state["cycle"])
+    audit = audit_behavior(model, data, config["temperature"], sample=2000, seed=state["cycle"],
+                           device=a.device)
     if max(audit["max_abs_errors"].values()) > 1e-3:
         raise SystemExit(f"behaviour audit failed: {audit}")
     if not state["calibrated"]:
@@ -306,7 +319,7 @@ def step(a, state: dict, model, optimizer, payload: dict, config: dict, data: di
             o = torch.optim.AdamW(m.parameters(), lr=rate, weight_decay=config["weight_decay"])
             if "optimizer_state" in payload:
                 o.load_state_dict(optimizer.state_dict())
-            rep = update(m, o, data, dict(config, learning_rate=rate), a.threads)
+            rep = update(m, o, data, dict(config, learning_rate=rate), a.threads, a.device)
             trials.append(dict(learning_rate=rate, kl=rep["heldout_global_approximate_kl"]))
             print(json.dumps(dict(calibration=trials[-1])), flush=True)
         best = min(trials, key=lambda t: abs(t["kl"] - config["kl_target"]))
@@ -319,7 +332,7 @@ def step(a, state: dict, model, optimizer, payload: dict, config: dict, data: di
         save_state(out, state, model, optimizer, payload)
         return False
     rep = update(model, optimizer, data, dict(config, learning_rate=state["learning_rate"]),
-                 a.threads)
+                 a.threads, a.device)
     state["cycle"] += 1
     for part in parts:
         for name, rs in part["results"].items():
@@ -334,7 +347,7 @@ def step(a, state: dict, model, optimizer, payload: dict, config: dict, data: di
             state["learning_rate"] *= factor
             state["recent_kl"] = []
             print(f"LR rescaled x{factor:.2f} -> {state['learning_rate']:.2e}", flush=True)
-    line = dict(cycle=state["cycle"], seconds_collect=round(t_collect),
+    line = dict(cycle=state["cycle"], device=a.device, seconds_collect=round(t_collect),
                 seconds_learn=round(time.time() - c0),
                 games=sum(p["games"] for p in parts), errors=sum(p["errors"] for p in parts),
                 decisions=int(len(data["old_logp"])), audit=audit["max_abs_errors"],
@@ -349,7 +362,15 @@ def step(a, state: dict, model, optimizer, payload: dict, config: dict, data: di
         state["pool"].append(dict(name=name, kind="snapshot", file=f"{name}.npz"))
         line["snapshot"] = name
     save_state(out, state, model, optimizer, payload)
-    if state["cycle"] % a.eval_every == 0:
+    if state["cycle"] % a.eval_every == 0 and a.no_eval:
+        # A GPU learner skips the CPU-bound games; the checkpoint is kept for
+        # an evaluation elsewhere (the common arena).
+        ckpt = sd / "checkpoints"
+        ckpt.mkdir(exist_ok=True)
+        export_npz(model, dict(payload, stage="ppo", cycle=state["cycle"]),
+                   ckpt / f"cycle{state['cycle']:04d}.npz")
+        line["checkpoint"] = True
+    elif state["cycle"] % a.eval_every == 0:
         export_npz(model, dict(payload, stage="ppo", cycle=state["cycle"]), live)
         ev = evaluate(out, live, snap_dir / "snap0000.npz", state["cycle"], a.workers,
                       run=run_of(state), scale=a.eval_scale)
@@ -389,6 +410,11 @@ def main() -> int:
     ap.add_argument("--games", type=int, default=5000)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--threads", type=int, default=4, help="torch threads for the update")
+    ap.add_argument("--device", choices=["cpu", "cuda"], default="cpu",
+                    help="device for the PPO update (learner and session roles)")
+    ap.add_argument("--no-eval", action="store_true",
+                    help="at evaluation cycles save state/checkpoints/cycleNNNN.npz instead "
+                         "of playing the evaluation (GPU learners)")
     ap.add_argument("--snapshot-every", type=int, default=10)
     ap.add_argument("--eval-every", type=int, default=20)
     ap.add_argument("--eval-scale", type=float, default=1.0,
@@ -467,6 +493,13 @@ def main() -> int:
         config["updates"] = a.updates
     if a.batch_size:
         config["batch_size"] = a.batch_size
+    if a.device == "cuda" and not torch.cuda.is_available():
+        raise SystemExit("--device cuda but no GPU is visible")
+    model.to(a.device)
+    if a.device == "cuda":
+        print(f"device: {torch.cuda.get_device_name(0)}", flush=True)
+    # Built after the move so its state lives on the device too
+    # (load_state_dict casts the saved state to the parameters' device).
     optimizer = torch.optim.AdamW(model.parameters(), lr=config["learning_rate"],
                                   weight_decay=config["weight_decay"])
     if "optimizer_state" in payload:

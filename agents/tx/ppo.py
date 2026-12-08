@@ -207,7 +207,8 @@ def joint_stats(model, b: dict[str, Any], temperature: float, distribution: bool
 
 
 @torch.no_grad()
-def audit_behavior(model, data, temperature: float, sample: int, seed: int) -> dict[str, Any]:
+def audit_behavior(model, data, temperature: float, sample: int, seed: int,
+                   device: str = "cpu") -> dict[str, Any]:
     """Recompute a sample of recorded log-probs/values/entropies in torch float32."""
     model.eval()
     n = len(data["old_logp"])
@@ -215,9 +216,10 @@ def audit_behavior(model, data, temperature: float, sample: int, seed: int) -> d
     errors = dict(logp=0.0, value=0.0, entropy=0.0)
     for start in range(0, len(rows), 128):
         r = rows[start:start + 128]
-        stats = joint_stats(model, batch(data, r, "cpu"), temperature)
+        stats = joint_stats(model, batch(data, r, device), temperature)
         for name, pred in zip(errors, stats):
-            errors[name] = max(errors[name], float(np.abs(pred.numpy() - data["old_" + name][r]).max()))
+            errors[name] = max(errors[name],
+                               float(np.abs(pred.cpu().numpy() - data["old_" + name][r]).max()))
     return dict(max_abs_errors=errors, decisions=len(rows))
 
 
@@ -250,10 +252,11 @@ def distribution_targets(returns: torch.Tensor) -> torch.Tensor:
 
 
 def update(model, optimizer, data: dict[str, np.ndarray], config: dict[str, Any],
-           threads: int = 4) -> dict[str, Any]:
+           threads: int = 4, device: str = "cpu") -> dict[str, Any]:
     """One clipped-PPO pass over a fresh rollout (upstream `train`, in memory).
 
-    `optimizer` is updated in place and must belong to `model`. Returns the
+    `optimizer` is updated in place and must belong to `model`, which must
+    already be on `device` (the batches are built there). Returns the
     report, including the held-out global KL that calibration targets.
     """
     torch.set_num_threads(threads)
@@ -284,8 +287,8 @@ def update(model, optimizer, data: dict[str, np.ndarray], config: dict[str, Any]
         micro = config["micro_batch_size"]
         for chunk in range(0, len(indices), micro):
             rows = indices[chunk:chunk + micro]
-            *stats, value_logits = joint_stats(model, batch(data, rows, "cpu"), t, distribution=True)
-            tensors = [torch.as_tensor(a[rows], dtype=torch.float32)
+            *stats, value_logits = joint_stats(model, batch(data, rows, device), t, distribution=True)
+            tensors = [torch.as_tensor(a[rows], dtype=torch.float32, device=device)
                        for a in (data["old_logp"], data["old_value"], advantages, returns)]
             loss, metrics = clipped_loss(*stats, *tensors, config)
             distribution_loss = -(distribution_targets(tensors[-1])
@@ -309,8 +312,9 @@ def update(model, optimizer, data: dict[str, np.ndarray], config: dict[str, Any]
         ratios, log_deltas = [], []
         for start in range(0, len(heldout), config["micro_batch_size"]):
             rows = heldout[start:start + config["micro_batch_size"]]
-            new_logp = joint_stats(model, batch(data, rows, "cpu"), t)[0]
-            delta = new_logp - torch.as_tensor(data["old_logp"][rows], dtype=new_logp.dtype)
+            new_logp = joint_stats(model, batch(data, rows, device), t)[0]
+            delta = new_logp - torch.as_tensor(data["old_logp"][rows], dtype=new_logp.dtype,
+                                               device=device)
             ratios.extend((delta.exp() - 1 - delta).tolist())
             log_deltas.extend((-delta).tolist())
     state = model.state_dict()
