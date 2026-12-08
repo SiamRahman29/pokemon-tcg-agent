@@ -65,6 +65,9 @@ EVAL_EXTRA = 90 * 60
 # A fresh seed's first learner also calibrates the learning rate (one trial
 # update per --rates value) before its real update.
 CALIBRATE_EXTRA = 60 * 60
+# A GPU learner still QUEUED after this long runs on CPU instead: Kaggle's GPU
+# queue has held one for 40+ min, more than the ~9 min a GPU saves per cycle.
+GPU_QUEUE_LIMIT = 15 * 60
 SMALL = r"ppo_state\.json|history\.jsonl|summary\.json|candidates|checkpoints|\.log$|logs/"
 
 
@@ -91,9 +94,10 @@ def status(slug: str) -> str:
     return "UNKNOWN: " + out.strip()[-200:]
 
 
-def push(job: str, inputs: list[str], cmd: str, gpu: bool = False) -> str:
+def push(job: str, inputs: list[str], cmd: str, gpu: bool = False, tries: int = 5) -> str:
     """Push a new version of kernel `ptcg-{job}` (on a GPU machine with `gpu`);
-    retry transient API failures."""
+    retry transient API failures. With `tries` < 5 a failure returns "" instead
+    of exiting (a GPU push can fail on the 2-session cap: the caller uses CPU)."""
     args = [sys.executable, "-X", "utf8", str(ROOT / "scripts/kaggle/launch.py"), "push",
             "--job", job, "--shards", "1", "--out-flag=--output", "--code-ds", CODE_DS,
             "--cmd", cmd, "--collect", "out/ppo0,out/logs"]
@@ -101,24 +105,29 @@ def push(job: str, inputs: list[str], cmd: str, gpu: bool = False) -> str:
         args += ["--kernel-input", src]
     if gpu:
         args.append("--gpu")
-    for attempt in range(5):
+    for attempt in range(tries):
         out = sh(args)
         if "successfully pushed" in out:
             return f"ptcg-{job}"
         log(f"push {job} failed (attempt {attempt + 1}): {out.strip()[-300:]}")
-        time.sleep(60 * (attempt + 1))
+        if attempt + 1 < tries:
+            time.sleep(60 * (attempt + 1))
+    if tries < 5:
+        return ""
     raise SystemExit(f"could not push {job}")
 
 
 def wait(slugs: list[str], poll: int, seen_timeout: int = 900,
-         limit: float | None = None) -> dict[str, str]:
+         limit: float | None = None, queue_limit: float | None = None) -> dict[str, str]:
     """Wait until every kernel finishes. A just-pushed kernel can still report
     its PREVIOUS version's COMPLETE for a short while, so a final status only
     counts after the kernel has been seen QUEUED or RUNNING (or after
     `seen_timeout` seconds). A kernel still unfinished after `limit` seconds
-    ends as TIMEOUT: a notebook can hang in RUNNING until Kaggle's 12 h cutoff."""
+    ends as TIMEOUT: a notebook can hang in RUNNING until Kaggle's 12 h cutoff.
+    One never seen RUNNING after `queue_limit` seconds ends as QUEUE_TIMEOUT."""
     t0 = time.time()
     seen = {s: False for s in slugs}
+    started: dict[str, float] = {}
     final: dict[str, str] = {}
     while len(final) < len(slugs):
         for s in slugs:
@@ -127,6 +136,14 @@ def wait(slugs: list[str], poll: int, seen_timeout: int = 900,
             st = status(s)
             if st in ("QUEUED", "RUNNING"):
                 seen[s] = True
+            if st == "RUNNING" and s not in started:
+                started[s] = time.time()
+                if queue_limit is not None:
+                    log(f"{s} started after {(started[s] - t0) / 60:.1f} min in the queue")
+            if (queue_limit is not None and s not in started and st == "QUEUED"
+                    and time.time() - t0 > queue_limit):
+                final[s] = "QUEUE_TIMEOUT"
+                continue
             elif st in ("COMPLETE", "ERROR", "CANCEL") and (
                     seen[s] or time.time() - t0 > seen_timeout):
                 final[s] = st
@@ -160,7 +177,11 @@ def latest_learner(stale_minutes: float, seed: str = "") -> str:
     best, best_cycle = "", -1
     for side in "ab":
         slug = f"ptcg-{JOB}-learn-{side}"
-        if status(slug).startswith("UNKNOWN"):    # never pushed: a new run
+        st0 = status(slug)
+        if st0.startswith("UNKNOWN"):    # never pushed: a new run
+            continue
+        if st0 == "QUEUED":    # e.g. a GPU learner abandoned for CPU: no output yet
+            log(f"{slug} is queued; skipping it")
             continue
         st = wait([slug], 60, seen_timeout=0, limit=stale_minutes * 60)[slug]
         if st == "TIMEOUT":
@@ -259,8 +280,15 @@ def run_parallel(a) -> int:
         limit = (LEARN_LIMIT + (CALIBRATE_EXTRA if not cycle else 0))
         cpu_limit = limit + (EVAL_EXTRA if eval_cycle else 0)
         if a.learner_gpu:
-            slug = push(name, inputs, learn_gpu, gpu=True)
-            st = wait([slug], a.poll, limit=limit)[slug]
+            slug = push(name, inputs, learn_gpu, gpu=True, tries=2)
+            st = (wait([slug], a.poll, limit=limit, queue_limit=GPU_QUEUE_LIMIT)[slug]
+                  if slug else "PUSH_FAILED")
+            if st != "COMPLETE":
+                # Queued too long, or the GPU push failed (the 2-session cap holds
+                # abandoned queued versions): this cycle's learner runs on CPU.
+                log(f"GPU learner {st}; running cycle {(cycle or 0) + 1}'s learner on CPU")
+                slug = push(name, inputs, learn)
+                st = wait([slug], a.poll, limit=cpu_limit)[slug]
         else:
             slug = push(name, inputs, learn)
             st = wait([slug], a.poll, limit=cpu_limit)[slug]
