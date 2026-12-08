@@ -230,7 +230,9 @@ def run_parallel(a) -> int:
                           collect.replace("--shards", f"--shard {j} --shards"))
                      for j in range(k)]
             log(f"cycle {cycle}: {k} collectors pushed")
-        done = wait(slugs, a.poll, limit=COLLECT_LIMIT)
+        # Reused collectors were already checked finished on this cycle, so their
+        # COMPLETE counts at once (the 15-min guard is for just-pushed versions).
+        done = wait(slugs, a.poll, limit=COLLECT_LIMIT, seen_timeout=0 if reuse else 900)
         for retry in range(2):
             failed = [s for s, v in done.items() if v != "COMPLETE"]
             if not failed:
