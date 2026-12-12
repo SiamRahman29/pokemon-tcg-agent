@@ -52,15 +52,22 @@ class Sampler:
     """
 
     def __init__(self, model: NumpyTransformer, enc: Encoder, deck: list[int],
-                 rng: np.random.Generator, temperature: float = 1.0, record: bool = True):
+                 rng: np.random.Generator, temperature: float = 1.0, record: bool = True,
+                 memory: Any = None):
         self.model, self.enc, self.deck = model, enc, list(deck)
         self.rng, self.t, self.record = rng, temperature, record
+        # A tx.archetype.MatchMemory for models that read the opponent's
+        # archetype. One Sampler plays one game, so the memory is built per game
+        # (with a prior when the game stands in for game 2 or 3 of a match) and
+        # the handshake leaves it alone.
+        self.memory = memory
         self.decisions: list[dict[str, Any]] = []
 
     def __call__(self, obs: dict[str, Any]) -> list[int]:
         sel = obs.get("select")
         if sel is None:
             return list(self.deck)
+        archetype = self.memory.observe(obs) if self.memory is not None else None
         if not sel.get("option") or sel.get("maxCount", 0) == 0:
             return []
         enc, model = self.enc, self.model
@@ -77,7 +84,7 @@ class Sampler:
                 best = options[0]
             else:
                 if tokens is None:
-                    tokens = enc.tokenize(obs)
+                    tokens = enc.tokenize(obs, archetype=archetype)
                     hidden = model.encode(tokens)
                 current = enc.with_prefix(tokens, obs, action)
                 logits, v = model.evaluate(hidden, current)

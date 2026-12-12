@@ -8,7 +8,7 @@ The bundle needs numpy only, with no torch and no engine copy:
     deck.csv           the 60 cards the model was trained for
     model.npz          the exported weights (header carries the deck profile)
     card_table.json    the engine card table (R2 pool) the features read
-    scio_tx/           agents/tx, minus training code
+    scio_tx/           agents/tx, minus training code, plus the archetype table
 
 Kaggle's runner puts other environments' directories on sys.path ahead of the
 agent directory, one of them holding a module named `agents.py` (lux_ai_s3),
@@ -45,11 +45,12 @@ for sub in ("src", "agents", ""):
         sys.path.insert(0, p)
 
 PACKAGE = "scio_tx"
-SOURCES = ("__init__.py", "agent.py", "contract.py", "deck.py", "features.py",
+SOURCES = ("__init__.py", "agent.py", "archetype.py", "contract.py", "deck.py", "features.py",
            "numpy_policy.py")
+DATA = ("archetype_table.json",)   # read next to the package's own modules
 SIZE_CAP_MIB = 197.7
 
-MAIN_PY = r'''"""Grimmsnarl entity Transformer (v5_s2 distillation -> PPO), NumPy inference."""
+MAIN_PY = r'''"""Entity Transformer (BC distillation -> PPO), NumPy inference."""
 
 import json
 import os
@@ -93,6 +94,10 @@ def agent(obs, config=None):
         STATS["games"] += 1
         print("[health] game=%d decisions=%d fallbacks=%d" % (
             STATS["games"], STATS["decisions"], STATS["fallbacks"]), flush=True)
+        try:
+            AGENT(obs)  # the handshake starts a new match in the agent's memory
+        except Exception:
+            traceback.print_exc()
         return list(DECK)
     STATS["decisions"] += 1
     try:
@@ -231,7 +236,7 @@ def build(model: Path, staging: Path) -> dict:
         if "from tx " in text or "import tx\n" in text or "from tx." in text:
             raise SystemExit(f"unrewritten tx import in {name}")
         (staging / PACKAGE / name).write_text(text, encoding="utf-8")
-    for name in ("LICENSE", "NOTICE.md"):
+    for name in ("LICENSE", "NOTICE.md") + DATA:
         shutil.copy2(ROOT / "agents/tx" / name, staging / PACKAGE / name)
     (staging / "deck.csv").write_text("\n".join(map(str, deck)) + "\n")
     shutil.copy2(model, staging / "model.npz")

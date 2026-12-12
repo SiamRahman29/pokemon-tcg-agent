@@ -42,6 +42,12 @@ WIDTH = 198
 MAX_TOKENS = 255
 MAX_OPTIONS = MAX_TOKENS - 20
 CARD_FIELDS = 15
+# Opponent-archetype one-hot (tx.archetype.ARCHETYPES) in the global token,
+# columns 84..101: the generic block's 96 columns end at 101, and row 0 uses
+# 6..81 (76 values) plus 82..83 (bench overflow). Zero for an unknown archetype
+# and for every model whose contract has no `opponent_archetypes`.
+ARCHETYPE_COLUMN = 84
+ARCHETYPE_SLOTS = 102 - ARCHETYPE_COLUMN
 ZONES = 10
 
 
@@ -62,7 +68,8 @@ class Layout:
 class Encoder:
     """Feature rows and tokens for one deck profile and one engine card table."""
 
-    def __init__(self, profile: DeckProfile, cards: dict[int, dict[str, Any]]):
+    def __init__(self, profile: DeckProfile, cards: dict[int, dict[str, Any]],
+                 archetypes: Sequence[str] | None = None):
         self.profile = profile
         self.cards = cards
         self.ids = profile.ids
@@ -80,6 +87,14 @@ class Encoder:
             normalization="generic sign-log1p float32; card counts / 60",
             score_tie_tolerance=SCORE_TIE_TOLERANCE,
         )
+        # Absent unless enabled, so every earlier contract id is unchanged.
+        self.archetypes = tuple(archetypes) if archetypes else ()
+        if len(self.archetypes) > ARCHETYPE_SLOTS:
+            raise ValueError(f"{len(self.archetypes)} archetypes; the global token has "
+                             f"{ARCHETYPE_SLOTS} free columns")
+        if self.archetypes:
+            self.contract["opponent_archetypes"] = list(self.archetypes)
+            self.contract["archetype_column"] = ARCHETYPE_COLUMN
         self.contract_id = hashlib.sha256(
             json.dumps(self.contract, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
@@ -295,8 +310,18 @@ class Encoder:
         """Original option indices and STOP -> token rows."""
         return [19 + i if i >= 0 else 19 + len(obs["select"]["option"]) for i in options]
 
-    def tokenize(self, obs: dict[str, Any], prefix: Sequence[int] = ()) -> np.ndarray:
-        """Public state and option tokens; rejects rather than truncates overflow."""
+    @classmethod
+    def for_contract(cls, profile: DeckProfile, cards: dict[int, dict[str, Any]],
+                     contract: dict[str, Any]) -> "Encoder":
+        """The encoder a model's stored contract asks for (archetype input or not)."""
+        return cls(profile, cards, contract.get("opponent_archetypes"))
+
+    def tokenize(self, obs: dict[str, Any], prefix: Sequence[int] = (),
+                 archetype: int | None = None) -> np.ndarray:
+        """Public state and option tokens; rejects rather than truncates overflow.
+
+        `archetype` is the opponent's index in `self.archetypes` (None: unknown).
+        It is ignored when the contract has no archetype input."""
         L = self.layout
         cur, sel = obs["current"], obs["select"]
         actor = cur["yourIndex"]
@@ -414,6 +439,10 @@ class Encoder:
             # Two global columns past the 76 generic values (row 0 ends at 81).
             # Zero, so byte-identical, whenever both boards fit in 6.
             x[0, 82:84] = np.log1p(np.asarray(overflow, np.float32))
+        if self.archetypes and archetype is not None:
+            if not 0 <= archetype < len(self.archetypes):
+                raise ValueError(f"archetype index {archetype} out of range")
+            x[0, ARCHETYPE_COLUMN + archetype] = 1
         x[-1, 0] = 1
         x[-1, 1] = 4
         x[-1, 2] = int(-1 in legal)

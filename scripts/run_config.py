@@ -86,7 +86,33 @@ def _run2() -> Run:
                mirror_weight=16)
 
 
-RUNS = {"run1": _run1, "run2": _run2}
+# Run 3 (2026-12-12): Dragapult ex, the census list (`dragapult_pg`). The PPO
+# pool adds our two strongest models on other decks, PPO-trained Ogerpon (run 2
+# c60) and Grimmsnarl (run 1 c60), and a BC Ogerpon pilot on the Ogerpon-only
+# net. Teacher-game weights follow the last week of the census (Dragapult is
+# the mirror; Ogerpon 25%, Excadrill 17%, Lucario 14%, Alakazam 8%, Lopunny 6%).
+# The hero's contract reads the opponent's archetype (tx.archetype).
+OGER_NET = "out/policy_pg_oger.npz"
+META3 = [
+    ("meta_excadrill", f"bc:meta_excadrill,net={PILOT_NET},{PURE_NET}", "mega_excadrill_pg", 6),
+    ("meta_ogerpon", f"bc:meta_ogerpon,net={OGER_NET},{PURE_NET}", "teal_mask_ogerpon_pg", 6),
+    ("meta_lucario", f"bc:meta_lucario,net={PILOT_NET},{PURE_NET}", "mega_lucario_pg", 4),
+    ("meta_alakazam", f"bc:meta_alakazam,net={PILOT_NET},{PURE_NET}", "alakazam_pg", 2),
+    ("meta_lopunny", f"bc:meta_lopunny,net={PILOT_NET},{PURE_NET}", "mega_lopunny_pg", 2),
+    ("tx_ogerpon", "tx:out/arena_models/run2_c0060.npz", "teal_mask_ogerpon_pg", 4),
+    ("tx_grimmsnarl", "tx:out/arena_models/run1_c0060.npz", "grimmsnarl", 2),
+]
+
+
+def _run3() -> Run:
+    teacher = os.environ.get("PTCG_TEACHER_NET", "out/policy_pg_draga.npz")
+    return Run(name="run3", deck="dragapult_pg", teacher_net=teacher,
+               teacher_flags=PURE_NET,
+               opponents=[(n, s, d, 3) for n, s, d in RULE_BOTS] + META3,
+               mirror_weight=16)
+
+
+RUNS = {"run1": _run1, "run2": _run2, "run3": _run3}
 
 
 def get(name: str | None = None) -> Run:

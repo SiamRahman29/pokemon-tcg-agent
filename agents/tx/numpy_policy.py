@@ -158,9 +158,11 @@ class NumpyTransformer:
         return logits, value
 
 
-def decide(model: NumpyTransformer, obs: dict[str, Any], enc: Encoder) -> list[int]:
+def decide(model: NumpyTransformer, obs: dict[str, Any], enc: Encoder,
+           archetype: int | None = None) -> list[int]:
     """Greedy multi-selection, as upstream's C++ `decide`: pick the best legal
-    candidate (first within the tie tolerance) until STOP or maxCount."""
+    candidate (first within the tie tolerance) until STOP or maxCount.
+    `archetype`: the opponent's archetype index, for models that read it."""
     action: list[int] = []
     tokens = hidden = None
     while len(action) < obs["select"]["maxCount"]:
@@ -170,7 +172,7 @@ def decide(model: NumpyTransformer, obs: dict[str, Any], enc: Encoder) -> list[i
         chosen = 0
         if len(options) > 1:
             if tokens is None:
-                tokens = enc.tokenize(obs)
+                tokens = enc.tokenize(obs, archetype=archetype)
                 hidden = model.encode(tokens)
             current = enc.with_prefix(tokens, obs, action)
             logits, _ = model.evaluate(hidden, current)
@@ -186,9 +188,9 @@ def decide(model: NumpyTransformer, obs: dict[str, Any], enc: Encoder) -> list[i
 
 
 def scores_for(model: NumpyTransformer, obs: dict[str, Any], prefix: Sequence[int],
-               enc: Encoder) -> tuple[list[int], list[float], float]:
+               enc: Encoder, archetype: int | None = None) -> tuple[list[int], list[float], float]:
     """Return legal options, their logits and Value after `prefix`; used by parity checks."""
-    tokens = enc.tokenize(obs)
+    tokens = enc.tokenize(obs, archetype=archetype)
     logits, value = model.evaluate(model.encode(tokens), enc.with_prefix(tokens, obs, prefix))
     options = enc.options_for(obs, prefix)
     return options, [float(logits[i]) for i in enc.token_indices(obs, options)], value

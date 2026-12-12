@@ -25,6 +25,12 @@ seat (+1 win, -1 loss, 0 draw) for the value head.
 Split: whole games, by a hash of the game id (5% validation). Not `id % 20`:
 the teacher mix runs a 32-game cycle, and a modulus would skip whole opponents.
 
+`--archetypes` adds the opponent-archetype input (tx.archetype) to the contract.
+Each recorded seat replays a `MatchMemory` over its decisions in order, so a
+decision sees what the opponent had shown by then. A hash of (game, seat) marks
+PRIOR_SHARE of the seats as game 2 or 3 of a match, where the archetype is known
+from the first decision (the same share as PPO's collectors).
+
     python -X utf8 scripts/tx_extract.py --input out/teacher --output out/tx_data
 """
 from __future__ import annotations
@@ -51,6 +57,13 @@ from tx.features import WIDTH, Encoder  # noqa: E402
 
 VALIDATION_EVERY = 20          # 1 in 20 games, by hash
 GAMES_PER_SHARD = 1000
+PRIOR_SHARE = 0.6              # = ppo_session.PRIOR_SHARE
+
+
+def knows_archetype(gid: int, seat: int) -> bool:
+    """Whether this seat's game stands in for game 2 or 3 (archetype known up front)."""
+    h = int(hashlib.sha256(f"prior:{gid}:{seat}".encode()).hexdigest()[:8], 16)
+    return h / 0xFFFFFFFF < PRIOR_SHARE
 
 
 def split_of(gid: int) -> str:
@@ -124,14 +137,18 @@ class Buffer:
 
 def extract_file(job: tuple[str, str, str]) -> dict:
     """Extract one teacher `.jsonl.gz` into train/validation shards."""
-    src, out, profile_name = job
+    src, out, profile_name, use_archetypes = job
     src, out = Path(src), Path(out)
     cards, attacks = engine_tables()
     from arena import resolve_deck
 
     canonical, deck = resolve_deck(profile_name)
     profile = build(canonical, list(deck), cards, attacks)
-    enc = Encoder(profile, cards)
+    archetypes = None
+    if use_archetypes:
+        from tx.archetype import ARCHETYPES, MatchMemory, archetype_of_deck, default_identifier
+        archetypes, ident = ARCHETYPES, default_identifier()
+    enc = Encoder(profile, cards, archetypes)
     stem = src.name.split(".")[0]
     bufs = {s: Buffer(out, s, stem) for s in ("train", "validation")}
     games: dict[str, list[dict]] = {"train": [], "validation": []}
@@ -158,8 +175,15 @@ def extract_file(job: tuple[str, str, str]) -> dict:
             gid, result = r["game"], r["result"]
             split = split_of(gid)
             b = bufs[split]
+            memory = {}
+            if archetypes:
+                for s in header["teacher_seats"]:
+                    opp = archetype_of_deck(header["decks"][1 - s])
+                    memory[s] = MatchMemory(ident, opp if knows_archetype(gid, s) else None)
             for d in pending:
                 scores, action, obs = d["teacher_scores"], d["action"], d["observation"]
+                # Every decision, scored or not, shows the memory the opponent's board.
+                archetype = memory[d["seat"]].observe(obs) if archetypes else None
                 if scores is None:
                     stats["skipped_unscored"] += 1
                     continue
@@ -173,7 +197,7 @@ def extract_file(job: tuple[str, str, str]) -> dict:
                 # Stable, so tied picks keep the agent's order.
                 action = sorted(action, key=lambda i: -scores[i])
                 s_stop = stop_score(scores, action)
-                base = enc.tokenize(obs)
+                base = enc.tokenize(obs, archetype=archetype)
                 prefix: list[int] = []
                 nq = 0
                 for target in [*action, *([-1] if len(action) < sel["maxCount"] else [])]:
@@ -221,6 +245,8 @@ def main() -> int:
                     help="the teacher's deck module (default: the run_config run's, "
                          "PTCG_RUN or run1)")
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--archetypes", action="store_true",
+                    help="add the opponent-archetype input (tx.archetype) to the contract")
     args = ap.parse_args()
     if args.deck is None:
         import run_config
@@ -234,7 +260,8 @@ def main() -> int:
         raise SystemExit(f"{out} is not empty")
     t0 = time.time()
     with Pool(min(args.workers, len(src))) as pool:
-        parts = pool.map(extract_file, [(str(s), str(out), args.deck) for s in src])
+        parts = pool.map(extract_file, [(str(s), str(out), args.deck, args.archetypes)
+                                        for s in src])
     ids = {p["contract_id"] for p in parts}
     models = {m for p in parts for m in p["models"]}
     if len(ids) != 1 or len(models) != 1:

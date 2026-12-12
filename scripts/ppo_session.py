@@ -87,6 +87,12 @@ def deck_of(state: dict) -> str:
 
 # ---- rollout worker (separate process) --------------------------------------
 
+# Share of rollout games that stand in for game 2 or 3 of a best-of-3, where the
+# agent remembers the opponent's archetype from the first decision. A match
+# always has a game 2 and goes to game 3 about half the time: (1 + 0.5) / 2.5.
+# Only used by models whose contract reads the archetype.
+PRIOR_SHARE = 0.6
+
 def collect_part(job: dict) -> dict:
     """Play this worker's games; write packed rollout arrays to `job['out']`."""
     from ptcg.env import harness, sdk
@@ -99,10 +105,25 @@ def collect_part(job: dict) -> dict:
     from tx.ppo import Sampler, pack_episodes
 
     cards, _ = engine_tables()
-    enc = Encoder(for_deck_module(job["deck"]), cards)
+    learner = NumpyTransformer(job["model"])
+    enc = Encoder.for_contract(for_deck_module(job["deck"]), cards,
+                               learner.header.get("contract") or {})
+    if enc.contract_id != learner.header["contract_id"]:
+        raise ValueError("learner model contract does not match this source tree")
     _, my_deck = resolve_deck(job["deck"])
-    learner = NumpyTransformer(job["model"], enc)
     rng = np.random.default_rng(job["seed"])
+    memory_for = None
+    if enc.archetypes:
+        from tx.archetype import ARCHETYPES, MatchMemory, archetype_of_deck, default_identifier
+        if enc.archetypes != ARCHETYPES:
+            raise ValueError("learner archetype list does not match tx.archetype.ARCHETYPES")
+        ident = default_identifier()
+        deck_arch: dict[str, int | None] = {}
+
+        def memory_for(key: str, deck: list[int], known: bool):
+            if key not in deck_arch:
+                deck_arch[key] = archetype_of_deck(deck)
+            return MatchMemory(ident, prior=deck_arch[key] if known else None)
     frozen: dict[str, NumpyTransformer] = {}
     pool = {o["name"]: o for o in job["pool"]}
     episodes: list[dict] = []
@@ -110,16 +131,24 @@ def collect_part(job: dict) -> dict:
     errors = 0
     for g, (name, seat) in enumerate(job["games"]):
         opp = pool[name]
-        me = Sampler(learner, enc, my_deck, rng, job["temperature"])
+        if name == "self" or opp["kind"] == "snapshot":
+            opp_key, opp_deck = "self", list(my_deck)
+        else:
+            deck_name, opp_deck = resolve_deck(opp["deck"])
+            opp_key = opp["deck"]
+        known = bool(memory_for) and rng.random() < PRIOR_SHARE
+        # Each side remembers the other's deck (both are in the same game of the match).
+        mine = memory_for(opp_key, opp_deck, known) if memory_for else None
+        theirs = memory_for("self", my_deck, known) if memory_for else None
+        me = Sampler(learner, enc, my_deck, rng, job["temperature"], memory=mine)
         if name == "self":
-            them, opp_deck = Sampler(learner, enc, my_deck, rng, job["temperature"]), list(my_deck)
+            them = Sampler(learner, enc, my_deck, rng, job["temperature"], memory=theirs)
         elif opp["kind"] == "snapshot":
             if name not in frozen:
                 frozen[name] = NumpyTransformer(job["snapshot_dir"] + "/" + opp["file"], enc)
-            them = Sampler(frozen[name], enc, my_deck, rng, job["temperature"], record=False)
-            opp_deck = list(my_deck)
+            them = Sampler(frozen[name], enc, my_deck, rng, job["temperature"], record=False,
+                           memory=theirs)
         else:
-            deck_name, opp_deck = resolve_deck(opp["deck"])
             _, them = build_agent(opp["spec"], list(opp_deck), deck_name)
         a0, a1 = (me, them) if seat == 0 else (them, me)
         d0, d1 = (list(my_deck), list(opp_deck)) if seat == 0 else (list(opp_deck), list(my_deck))

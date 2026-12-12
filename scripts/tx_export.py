@@ -63,7 +63,7 @@ def main() -> int:
     if profile.profile_id != payload["profile_id"]:
         raise SystemExit("checkpoint profile does not hash to its profile_id")
     cards, _ = engine_tables()
-    enc = Encoder(profile, cards)
+    enc = Encoder.for_contract(profile, cards, payload["contract"])
     if enc.contract_id != payload["contract_id"]:
         raise SystemExit("this source tree's encoder does not match the checkpoint contract")
     header = dict(format="scio-tx-npz-v1", contract_id=payload["contract_id"],
@@ -85,7 +85,13 @@ def main() -> int:
             if r["type"] != "decision" or r["teacher_scores"] is None:
                 continue
             obs = r["observation"]
-            x = enc.tokenize(obs)
+            # Cycle the archetype input through every index and "unknown", so
+            # parity covers the one-hot columns too.
+            arch = None
+            if enc.archetypes:
+                arch = n % (len(enc.archetypes) + 1)
+                arch = None if arch == len(enc.archetypes) else arch
+            x = enc.tokenize(obs, archetype=arch)
             xt = torch.as_tensor(x[None])
             with torch.no_grad():
                 lt = model(xt, torch.ones(1, len(x), dtype=torch.bool))[0].numpy()
@@ -96,7 +102,7 @@ def main() -> int:
             worst = max(worst, float(np.abs(lt[fin] - ln[fin]).max()))
             top_diff += int(select_logits(torch.as_tensor(lt[None]))[0]) != int(
                 np.argmax(ln >= ln[fin].max() - 1e-5))
-            decide(npm, obs, enc)          # exercises the full multi-select loop
+            decide(npm, obs, enc, arch)    # exercises the full multi-select loop
             n += 1
             if n >= a.check:
                 break
