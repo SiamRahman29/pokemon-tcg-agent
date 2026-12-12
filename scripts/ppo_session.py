@@ -502,9 +502,10 @@ def main() -> int:
     ap.add_argument("--max-cycles", type=int, default=10_000)
     ap.add_argument("--games", type=int, default=5000)
     ap.add_argument("--workers", type=int, default=4)
-    ap.add_argument("--concurrency", type=int, default=1,
+    ap.add_argument("--concurrency", type=int, default=6,
                     help="games each worker plays at once, encoding them together "
-                         "(1 = one at a time through the harness)")
+                         "(1 = one at a time through the harness). 120 games on one "
+                         "worker: 80 s at 1, 62-63 s at 3-10, 60 s at 16")
     ap.add_argument("--threads", type=int, default=4, help="torch threads for the update")
     ap.add_argument("--device", choices=["cpu", "cuda"], default="cpu",
                     help="device for the PPO update (learner and session roles)")
