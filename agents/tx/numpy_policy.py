@@ -139,6 +139,64 @@ class NumpyTransformer:
             )
         return self._norm("norm", h).astype(np.float32)
 
+    def encode_batch(self, xs: Sequence[NDArray[np.float32]]) -> list[NDArray[np.float32]]:
+        """`encode` for several token sets in one pass (padded, key-masked).
+
+        Per-operation overhead dominates `encode` at ~26 tokens, so one pass over
+        B positions costs little more than one position. Rows are processed
+        exactly as in `encode`; only the matrix shapes differ, which can move
+        results by float rounding (~1e-7)."""
+        if len(xs) == 1:
+            return [self.encode(xs[0])]
+        for x in xs:
+            if x.ndim != 2 or x.shape[1] != WIDTH or not 20 <= len(x) <= MAX_TOKENS:
+                raise ValueError(f"Transformer supports 20-{MAX_TOKENS} tokens of width {WIDTH}")
+        b, n = len(xs), max(len(x) for x in xs)
+        X = np.zeros((b, n, WIDTH), np.float32)
+        for i, x in enumerate(xs):
+            X[i, :len(x)] = x
+        flat = X.reshape(b * n, WIDTH)
+        valid = (X[:, :, 0] != 0)
+        kind = flat[:, 1].astype(np.int64)
+        table = self.w["deck_embedding.weight"]
+
+        def embedding(slot: NDArray[np.float32]) -> NDArray[np.float32]:
+            index = np.clip(slot, 0, None).astype(np.int64)
+            return table[index] * (slot >= 0)[:, None]
+
+        generic, result = flat[:, 6:102], flat[:, 166:198]
+        h = np.zeros((b * n, DIM), np.float32)
+        r = np.flatnonzero(kind == 0)
+        h[r] = self._stem("global_stem", np.concatenate(
+            [generic[r], embedding(flat[r, 4]), embedding(flat[r, 5])], -1))
+        r = np.flatnonzero(kind == 1)
+        h[r] = self._stem("board_stem", np.concatenate(
+            [generic[r], embedding(flat[r, 4]), flat[r, 102:134] @ table,
+             flat[r, 134:166] @ table], -1))
+        r = np.flatnonzero(kind == 2)
+        h[r] = self._stem("zone_stem", np.concatenate(
+            [generic[r, :48], flat[r, 102:134] @ table], -1))
+        r = np.flatnonzero(kind == 3)
+        h[r] = (self._stem("option_stem", np.concatenate(
+            [generic[r], embedding(flat[r, 4]), result[r]], -1))
+                + self._linear("result_delta", result[r]))
+        h[kind == 4] = self.w["stop"]
+        h += self.w["token_type.weight"][kind]
+        key_mask = np.where(valid, np.float32(0), np.float32(-np.inf))[:, None, None, :]
+        for i in range(LAYERS):
+            p = f"blocks.{i}"
+            qkv = self._linear(p + ".qkv", self._norm(p + ".norm1", h))
+            q, k, v = qkv.reshape(b, n, 3, HEADS, HEAD_DIM).transpose(2, 0, 3, 1, 4)
+            scores = (q @ k.transpose(0, 1, 3, 2)) / np.float32(math.sqrt(HEAD_DIM)) + key_mask
+            scores = np.exp(scores - scores.max(-1, keepdims=True))
+            attention = scores / scores.sum(-1, keepdims=True)
+            mixed = (attention @ v).transpose(0, 2, 1, 3).reshape(b * n, DIM)
+            h = h + self._linear(p + ".out", mixed)
+            h = h + self._linear(
+                p + ".ff2", _gelu(self._linear(p + ".ff1", self._norm(p + ".norm2", h))))
+        out = self._norm("norm", h).astype(np.float32).reshape(b, n, DIM)
+        return [out[i, :len(x)] for i, x in enumerate(xs)]
+
     def evaluate(
         self, h: NDArray[np.float32], x: NDArray[np.float32]
     ) -> tuple[NDArray[np.float32], float]:

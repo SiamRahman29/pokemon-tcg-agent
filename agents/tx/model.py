@@ -102,13 +102,31 @@ class ObservationTransformer(nn.Module):
         """Expose the final value layer for initialization and calibration."""
         return self.value2
 
+    def encode(self, x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+        """Final-normed hidden states (prefix-independent), as `forward_details` uses."""
+        return self._encode(x, mask & x[:, :, 0].bool())
+
     def forward_details(
         self, x: torch.Tensor, mask: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Return masked policy logits, expected Value, and the 51-bin value logits."""
+        valid = mask & x[:, :, 0].bool()
+        h = self._encode(x, valid)
+        selected = x[:, :, 3] * valid
+        summed = (h * selected.unsqueeze(-1)).sum(1)
+        step = selected.sum(1).long().clamp_max(5)
+        query = self.policy_query(h[:, 0] + summed + self.step_embedding(step))
+        logits = (self.policy_key(h) * query.unsqueeze(1)).sum(-1) / (128**0.5) + self.policy_bias(
+            h
+        ).squeeze(-1)
+        logits = logits.masked_fill(~(valid & x[:, :, 2].bool()), -torch.inf)
+        value_logits = self.value2(F.gelu(self.value1(h[:, 0])))
+        value = (value_logits.softmax(-1) * self.value_support.to(value_logits)).sum(-1)
+        return logits, value, value_logits
+
+    def _encode(self, x: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
         if x.shape[1] > MAX_TOKENS or x.shape[1] < 20:
             raise ValueError(f"Transformer supports 20–{MAX_TOKENS} packed tokens")
-        valid = mask & x[:, :, 0].bool()
         kind = x[:, :, 1].long()
 
         def embedding(slot: torch.Tensor) -> torch.Tensor:
@@ -134,18 +152,7 @@ class ObservationTransformer(nn.Module):
         h = h + self.stop * (kind == 4).unsqueeze(-1) + self.token_type(kind)
         for block in self.blocks:
             h = block(h, valid)
-        h = self.norm(h)
-        selected = x[:, :, 3] * valid
-        summed = (h * selected.unsqueeze(-1)).sum(1)
-        step = selected.sum(1).long().clamp_max(5)
-        query = self.policy_query(h[:, 0] + summed + self.step_embedding(step))
-        logits = (self.policy_key(h) * query.unsqueeze(1)).sum(-1) / (128**0.5) + self.policy_bias(
-            h
-        ).squeeze(-1)
-        logits = logits.masked_fill(~(valid & x[:, :, 2].bool()), -torch.inf)
-        value_logits = self.value2(F.gelu(self.value1(h[:, 0])))
-        value = (value_logits.softmax(-1) * self.value_support.to(value_logits)).sum(-1)
-        return logits, value, value_logits
+        return self.norm(h)
 
     def forward_with_value(
         self, x: torch.Tensor, mask: torch.Tensor

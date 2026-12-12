@@ -9,6 +9,15 @@ from tx.features import Encoder
 from tx.numpy_policy import NumpyTransformer, decide
 
 
+# Games 2 and 3 of a best-of-3 can start with BattleStartReverse: one player
+# picks whether to go first (select context 41; option type 1 = first,
+# 2 = second). Our harness never deals that, so the model has never seen it.
+# Census, Nov 20 - Dec 3: Dragapult won 52.5% of games going first and 50.4%
+# going second (+2.1 +- 1.2 points), no matchup favouring second; we go first.
+CHOOSE_FIRST = 41
+GO_FIRST = 1
+
+
 class TxAgent:
     """Plays the deck its model was trained for; refuses any other deck.
 
@@ -48,4 +57,8 @@ class TxAgent:
         archetype = self.memory.observe(obs) if self.memory is not None else None
         if not sel.get("option") or sel.get("maxCount", 0) == 0:
             return []
+        if sel.get("context") == CHOOSE_FIRST:
+            first = [i for i, o in enumerate(sel["option"]) if o.get("type") == GO_FIRST]
+            if first:
+                return first[:1]
         return decide(self.model, obs, self.enc, archetype)

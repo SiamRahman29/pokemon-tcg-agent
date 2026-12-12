@@ -64,6 +64,18 @@ class Sampler:
         self.decisions: list[dict[str, Any]] = []
 
     def __call__(self, obs: dict[str, Any]) -> list[int]:
+        steps = self.steps(obs)
+        try:
+            model, tokens = next(steps)
+            while True:
+                model, tokens = steps.send(model.encode(tokens))
+        except StopIteration as done:
+            return done.value
+
+    def steps(self, obs: dict[str, Any]):
+        """`__call__` as a generator: yields (model, tokens) to encode, receives
+        the encoder's hidden states, returns the action. `play_batched` runs many
+        games' generators and encodes their tokens together."""
         sel = obs.get("select")
         if sel is None:
             return list(self.deck)
@@ -85,7 +97,7 @@ class Sampler:
             else:
                 if tokens is None:
                     tokens = enc.tokenize(obs, archetype=archetype)
-                    hidden = model.encode(tokens)
+                    hidden = yield model, tokens
                 current = enc.with_prefix(tokens, obs, action)
                 logits, v = model.evaluate(hidden, current)
                 if value is None:
@@ -109,6 +121,107 @@ class Sampler:
             self.decisions.append(dict(seat=int(obs["current"]["yourIndex"]), queries=queries,
                                        logp=logp, value=float(value), entropy=entropy))
         return action
+
+
+def play_batched(games, concurrency: int = 6):
+    """Play games several at a time in one process, encoding together.
+
+    `games` yields (key, agent0, agent1, deck0, deck1). Agents with a `steps`
+    generator (Samplers) have their encoder passes batched across the games
+    in flight, per model; other agents are called as usual. Each battle has
+    its own engine pointer (the engine keeps battles independent). Yields
+    (key, winner, error) per game as it ends: winner 0/1/2 (2 = draw, also for
+    a game past the harness's select cap), or None with the exception.
+    """
+    import ctypes
+    import json
+
+    from ptcg.env import harness, sdk
+
+    sdk.load()
+    from cg.sim import lib
+
+    def observe(ptr):
+        sd = lib.GetBattleData(ptr)
+        obs = json.loads(sd.json.decode())
+        obs["search_begin_input"] = ctypes.string_at(sd.data, sd.count).decode("ascii")
+        obs["remainingOverageTime"] = 600.0
+        return obs
+
+    def game(agents, decks):
+        for agent, deck in zip(agents, decks):
+            ret = agent({"select": None, "logs": [], "current": None})
+            if list(ret) != list(deck):
+                deck[:] = [int(c) for c in ret]
+        cards = decks[0] + decks[1]
+        if len(cards) != 120:
+            raise ValueError("the deck must contain 60 cards")
+        ptr = lib.BattleStart((ctypes.c_int * 120)(*cards)).battlePtr
+        if not ptr:
+            raise RuntimeError("battle_start failed")
+        try:
+            for _ in range(harness.MAX_SELECTS + 1):
+                obs = observe(ptr)
+                state = obs["current"]
+                if state["result"] != -1:
+                    return state["result"]
+                agent = agents[state["yourIndex"]]
+                if hasattr(agent, "steps"):
+                    choice = yield from agent.steps(obs)
+                else:
+                    choice = agent(obs)
+                picked = [int(c) for c in choice]
+                err = lib.Select(ptr, (ctypes.c_int * max(1, len(picked)))(*picked), len(picked))
+                if err:
+                    raise ValueError("battle_ptr broken" if err == 30 else f"select error {err}")
+            return 2
+        finally:
+            lib.BattleFinish(ptr)
+
+    source = iter(games)
+    live: dict[int, list] = {}  # slot -> [key, generator, pending tokens, model]
+    slot = 0
+
+    def advance(entry, value):
+        """Run one game until it needs an encoder pass; None when it ended."""
+        key, gen = entry[0], entry[1]
+        try:
+            entry[3], entry[2] = gen.send(value)
+            return None
+        except StopIteration as done:
+            return (key, done.value, None)
+        except Exception as e:  # noqa: BLE001 -- one failed game must not sink the rest
+            return (key, None, e)
+
+    def refill():
+        nonlocal slot
+        while len(live) < concurrency:
+            nxt = next(source, None)
+            if nxt is None:
+                return
+            key, a0, a1, d0, d1 = nxt
+            entry = [key, game((a0, a1), [list(d0), list(d1)]), None, None]
+            out = advance(entry, None)
+            if out is not None:
+                yield out
+                continue
+            live[slot] = entry
+            slot += 1
+
+    yield from refill()
+    while live:
+        by_model: dict[int, list[int]] = {}
+        for s, entry in live.items():
+            by_model.setdefault(id(entry[3]), []).append(s)
+        for slots in by_model.values():
+            model = live[slots[0]][3]
+            hidden = model.encode_batch([live[s][2] for s in slots])
+            for s, h in zip(slots, hidden):
+                out = advance(live[s], h)
+                if out is not None:
+                    del live[s]
+                    yield out
+        yield from refill()
 
 
 def pack_episodes(episodes: list[dict[str, Any]]) -> dict[str, np.ndarray]:

@@ -102,7 +102,7 @@ def collect_part(job: dict) -> dict:
     from tx.deck import engine_tables, for_deck_module
     from tx.features import Encoder
     from tx.numpy_policy import NumpyTransformer
-    from tx.ppo import Sampler, pack_episodes
+    from tx.ppo import Sampler, pack_episodes, play_batched
 
     cards, _ = engine_tables()
     learner = NumpyTransformer(job["model"])
@@ -129,7 +129,17 @@ def collect_part(job: dict) -> dict:
     episodes: list[dict] = []
     results: dict[str, list[float]] = {}
     errors = 0
-    for g, (name, seat) in enumerate(job["games"]):
+    concurrency = job.get("concurrency", 1)
+    meta: dict[int, tuple] = {}
+
+    def setups():
+        # Built lazily, right before each game, so the RNG draws keep their
+        # order. A setup failure (an agent that will not build) stops the worker.
+        for g, (name, seat) in enumerate(job["games"]):
+            meta[g] = (name, seat, *setup(name, seat))
+            yield g
+
+    def setup(name, seat):
         opp = pool[name]
         if name == "self" or opp["kind"] == "snapshot":
             opp_key, opp_deck = "self", list(my_deck)
@@ -150,22 +160,35 @@ def collect_part(job: dict) -> dict:
                            memory=theirs)
         else:
             _, them = build_agent(opp["spec"], list(opp_deck), deck_name)
-        a0, a1 = (me, them) if seat == 0 else (them, me)
         d0, d1 = (list(my_deck), list(opp_deck)) if seat == 0 else (list(opp_deck), list(my_deck))
-        try:
-            r = harness.play_game(a0, a1, d0, d1)
-        except Exception as e:  # noqa: BLE001 -- one failed game must not sink the cycle
+        a0, a1 = (me, them) if seat == 0 else (them, me)
+        return me, them, a0, a1, d0, d1
+
+    def played():
+        """(g, winner or None, error) per game, sequentially or `concurrency` at a time."""
+        if concurrency > 1:
+            yield from play_batched(((g, *meta[g][4:]) for g in setups()), concurrency)
+            return
+        for g in setups():
+            try:
+                yield g, harness.play_game(*meta[g][4:]).winner, None
+            except Exception as e:  # noqa: BLE001 -- one failed game must not sink the cycle
+                yield g, None, e
+
+    for g, winner, err in played():
+        name, seat, me, them, *_ = meta.pop(g)
+        if err is not None:
             errors += 1
-            print(f"worker {job['worker']} game vs {name}: {type(e).__name__}: {e}", flush=True)
+            print(f"worker {job['worker']} game vs {name}: {type(err).__name__}: {err}", flush=True)
             continue
         learners = [(seat, me)] + ([(1 - seat, them)] if name == "self" else [])
         for s, agent in learners:
             if agent.decisions:
-                reward = 0.0 if r.winner == 2 else (1.0 if r.winner == s else -1.0)
+                reward = 0.0 if winner == 2 else (1.0 if winner == s else -1.0)
                 episodes.append(dict(episode=job["episode_base"] + 2 * g + s, reward=reward,
                                      decisions=agent.decisions))
         if name != "self":
-            results.setdefault(name, []).append(0.5 if r.winner == 2 else float(r.winner == seat))
+            results.setdefault(name, []).append(0.5 if winner == 2 else float(winner == seat))
     packed = pack_episodes(episodes)
     np.savez(job["out"], **packed)
     return dict(worker=job["worker"], games=len(job["games"]) - errors, errors=errors,
@@ -195,7 +218,7 @@ def allocate(state: dict, games: int) -> dict[str, int]:
 
 def collect(state: dict, model_npz: Path, sdir: Path, games: int, workers: int,
             temperature: float, tmp: Path, shard: int = 0,
-            shards: int = 1) -> tuple[dict, list[dict]]:
+            shards: int = 1, concurrency: int = 1) -> tuple[dict, list[dict]]:
     """Play this shard's share of the cycle's games. The full plan (allocation
     and order) depends only on the state, so `shards` notebooks given the same
     state split one cycle between them with no overlap."""
@@ -215,6 +238,7 @@ def collect(state: dict, model_npz: Path, sdir: Path, games: int, workers: int,
                          deck=deck_of(state),
                          pool=state["pool"], snapshot_dir=str(sdir), temperature=temperature,
                          seed=int(rng.integers(2**31)), out=str(tmp / f"part{w}.npz"),
+                         concurrency=concurrency,
                          episode_base=state["cycle"] * 100_000_000 + unit * 1_000_000))
     with get_context("spawn").Pool(workers) as pool:
         parts = pool.map(collect_part, jobs)
@@ -478,6 +502,9 @@ def main() -> int:
     ap.add_argument("--max-cycles", type=int, default=10_000)
     ap.add_argument("--games", type=int, default=5000)
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--concurrency", type=int, default=1,
+                    help="games each worker plays at once, encoding them together "
+                         "(1 = one at a time through the harness)")
     ap.add_argument("--threads", type=int, default=4, help="torch threads for the update")
     ap.add_argument("--device", choices=["cpu", "cuda"], default="cpu",
                     help="device for the PPO update (learner and session roles)")
@@ -519,7 +546,7 @@ def main() -> int:
         export_npz(model, dict(payload, stage="ppo", cycle=state["cycle"]), live)
         config = dict(DEFAULTS)
         data, parts = collect(state, live, prev / "snapshots", a.games, a.workers,
-                              config["temperature"], tmp, a.shard, a.shards)
+                              config["temperature"], tmp, a.shard, a.shards, a.concurrency)
         rd = out / "rollout"
         rd.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(rd / f"part{a.shard}.npz", **data)
@@ -608,7 +635,7 @@ def main() -> int:
         c0 = time.time()
         export_npz(model, dict(payload, stage="ppo", cycle=state["cycle"]), live)
         data, parts = collect(state, live, snap_dir, a.games, a.workers,
-                              config["temperature"], tmp)
+                              config["temperature"], tmp, concurrency=a.concurrency)
         t_collect = time.time() - c0
         updated = step(a, state, model, optimizer, payload, config, data, parts, t_collect,
                        out, history)
