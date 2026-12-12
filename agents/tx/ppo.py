@@ -265,6 +265,11 @@ def update(model, optimizer, data: dict[str, np.ndarray], config: dict[str, Any]
     `optimizer` is updated in place and must belong to `model`, which must
     already be on `device` (the batches are built there). Returns the
     report, including the held-out global KL that calibration targets.
+
+    With `config["kl_from_start"]` the held-out KL is measured from `model` as
+    it was before this update instead of from the behaviour policy. Overlapped
+    cycles train on rollouts one update old, so the behaviour-policy KL would
+    also count the previous update and the LR control would halve the rate.
     """
     torch.set_num_threads(threads)
     torch.manual_seed(config["seed"])
@@ -279,16 +284,29 @@ def update(model, optimizer, data: dict[str, np.ndarray], config: dict[str, Any]
     advantages = (advantages - advantages[training].mean()) / max(float(advantages[training].std()), 1e-8)
     for group in optimizer.param_groups:
         group.update(lr=config["learning_rate"], weight_decay=config["weight_decay"])
+    t = config["temperature"]
+    start_logp = None
+    if config.get("kl_from_start"):
+        model.float().eval()
+        with torch.no_grad():
+            start_logp = torch.cat([
+                joint_stats(model, batch(data, heldout[s:s + config["micro_batch_size"]], device), t)[0]
+                for s in range(0, len(heldout), config["micro_batch_size"])])
     model.float().train()
     before = {k: v.detach().clone() for k, v in model.state_dict().items()}
     order = rng.permutation(training)
+    # Longest query of each decision: a micro-batch pads to its longest, so
+    # each batch's decisions are split into micro-batches in length order.
+    # The batch, and so the gradient, is unchanged (micro-batches are summed
+    # by their share); random micro-batches carried ~1.5x padded tokens.
+    longest = np.maximum.reduceat(data["size"], data["d_ptr"][:-1]) if len(data["size"]) else None
     reports = []
     used = 0
-    t = config["temperature"]
     for start in range(0, len(order), config["batch_size"]):
         if len(reports) >= config["updates"]:
             break
         indices = order[start:start + config["batch_size"]]
+        indices = indices[np.argsort(longest[indices], kind="stable")]
         optimizer.zero_grad(set_to_none=True)
         record: dict[str, float] = {}
         micro = config["micro_batch_size"]
@@ -320,8 +338,10 @@ def update(model, optimizer, data: dict[str, np.ndarray], config: dict[str, Any]
         for start in range(0, len(heldout), config["micro_batch_size"]):
             rows = heldout[start:start + config["micro_batch_size"]]
             new_logp = joint_stats(model, batch(data, rows, device), t)[0]
-            delta = new_logp - torch.as_tensor(data["old_logp"][rows], dtype=new_logp.dtype,
-                                               device=device)
+            reference = (start_logp[start:start + len(rows)] if start_logp is not None
+                         else torch.as_tensor(data["old_logp"][rows], dtype=new_logp.dtype,
+                                              device=device))
+            delta = new_logp - reference
             ratios.extend((delta.exp() - 1 - delta).tolist())
             log_deltas.extend((-delta).tolist())
     state = model.state_dict()
@@ -330,6 +350,7 @@ def update(model, optimizer, data: dict[str, np.ndarray], config: dict[str, Any]
     if not reports or not np.isfinite(delta_l2) or delta_l2 <= 0:
         raise ValueError("PPO did not make a finite weight update")
     return dict(heldout_global_approximate_kl=float(np.mean(ratios)),
+                kl_reference="start" if start_logp is not None else "behaviour",
                 heldout_sampled_forward_kl=float(np.mean(log_deltas)),
                 holdout_decisions=len(heldout),
                 holdout_indices_sha256=hashlib.sha256(heldout.astype("<i8").tobytes()).hexdigest(),

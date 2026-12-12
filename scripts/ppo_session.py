@@ -303,8 +303,15 @@ def file_sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def load_rollouts(root: Path, state: dict, model_sha: str) -> tuple[dict, list[dict], float]:
-    """Merge every collector's part under `root`; refuse a mismatched or missing one."""
+def load_rollouts(root: Path, state: dict, model_sha: str,
+                  overlap: bool = False) -> tuple[dict, list[dict], float, Path | None]:
+    """Merge every collector's part under `root`; refuse a mismatched or missing one.
+
+    Normally every part must have been played by this state's model. With
+    `overlap`, parts played one cycle earlier are also accepted (the chain
+    collects cycle c+1's games while cycle c's learner runs); all parts must
+    then share one model, and the returned path is the behaviour model they
+    saved, for the audit. On-policy parts return None there."""
     from tx.ppo import merge
 
     metas = [json.loads(f.read_text()) for f in sorted(root.rglob("rollout/part*.json"))]
@@ -314,20 +321,48 @@ def load_rollouts(root: Path, state: dict, model_sha: str) -> tuple[dict, list[d
     got = sorted(m["shard"] for m in metas)
     if got != list(range(shards)):
         raise SystemExit(f"rollout shards {got}, expected 0..{shards - 1}")
+    behaviour = None
+    lagged = overlap and state["calibrated"] and all(
+        m["cycle"] == state["cycle"] - 1 for m in metas)
     for m in metas:
-        if m["cycle"] != state["cycle"] or m["model_sha"] != model_sha:
+        if lagged:
+            if m["model_sha"] != metas[0]["model_sha"] or not m.get("behaviour_sha"):
+                raise SystemExit(f"lagged rollout shard {m['shard']} has another model "
+                                 f"or no saved behaviour model")
+        elif m["cycle"] != state["cycle"] or m["model_sha"] != model_sha:
             raise SystemExit(f"rollout shard {m['shard']} was played for cycle {m['cycle']} "
                              f"model {m['model_sha'][:12]}, state is cycle {state['cycle']} "
                              f"model {model_sha[:12]}")
+    if lagged:
+        behaviour = next(root.rglob("rollout/behaviour.npz"))
+        if file_sha(behaviour) != metas[0]["behaviour_sha"]:
+            raise SystemExit("saved behaviour model does not match its rollout metadata")
     data = merge([dict(np.load(f)) for f in sorted(root.rglob("rollout/part*.npz"))])
     parts = [p for m in metas for p in m["parts"]]
-    return data, parts, max(m["seconds"] for m in metas)
+    return data, parts, max(m["seconds"] for m in metas), behaviour
+
+
+def behaviour_model(path: Path, device: str):
+    """The torch model for an exported `.npz` (the policy that played lagged rollouts)."""
+    import torch
+
+    from tx.model import ObservationTransformer
+
+    with np.load(path, allow_pickle=False) as z:
+        tensors = {k: torch.from_numpy(z[k].astype(np.float32)) for k in z.files
+                   if k != "__header__"}
+    m = ObservationTransformer()
+    m.load_state_dict(tensors, strict=True)
+    return m.to(device).eval()
 
 
 def step(a, state: dict, model, optimizer, payload: dict, config: dict, data: dict,
-         parts: list[dict], t_collect: float, out: Path, history) -> bool:
+         parts: list[dict], t_collect: float, out: Path, history,
+         behaviour: Path | None = None) -> bool:
     """One cycle's learning half: audit, (calibrate or) update, snapshot,
-    evaluate, save. Returns False when the cycle only calibrated the LR."""
+    evaluate, save. Returns False when the cycle only calibrated the LR.
+    `behaviour`: the model that played lagged rollouts (audited against it,
+    and the update's KL is then measured from the update's start)."""
     import torch
 
     from tx.ppo import audit_behavior, export_npz, update
@@ -337,8 +372,12 @@ def step(a, state: dict, model, optimizer, payload: dict, config: dict, data: di
     live = out / "tmp" / "live.npz"
     live.parent.mkdir(parents=True, exist_ok=True)
     c0 = time.time()
-    audit = audit_behavior(model, data, config["temperature"], sample=2000, seed=state["cycle"],
+    auditor = behaviour_model(behaviour, a.device) if behaviour is not None else model
+    audit = audit_behavior(auditor, data, config["temperature"], sample=2000, seed=state["cycle"],
                            device=a.device)
+    if behaviour is not None:
+        del auditor
+        config = dict(config, kl_from_start=True)
     if max(audit["max_abs_errors"].values()) > 1e-3:
         raise SystemExit(f"behaviour audit failed: {audit}")
     if not state["calibrated"]:
@@ -377,6 +416,7 @@ def step(a, state: dict, model, optimizer, payload: dict, config: dict, data: di
             state["recent_kl"] = []
             print(f"LR rescaled x{factor:.2f} -> {state['learning_rate']:.2e}", flush=True)
     line = dict(cycle=state["cycle"], device=a.device, seconds_collect=round(t_collect),
+                rollout_lag=int(behaviour is not None),
                 seconds_learn=round(time.time() - c0),
                 games=sum(p["games"] for p in parts), errors=sum(p["errors"] for p in parts),
                 decisions=int(len(data["old_logp"])), audit=audit["max_abs_errors"],
@@ -444,6 +484,9 @@ def main() -> int:
     ap.add_argument("--no-eval", action="store_true",
                     help="at evaluation cycles save state/checkpoints/cycleNNNN.npz instead "
                          "of playing the evaluation (GPU learners)")
+    ap.add_argument("--overlap", action="store_true",
+                    help="learn: also accept rollouts played one cycle earlier (an overlapped "
+                         "chain); they are audited against the model that played them")
     ap.add_argument("--snapshot-every", type=int, default=10)
     ap.add_argument("--eval-every", type=int, default=20)
     ap.add_argument("--eval-scale", type=float, default=1.0,
@@ -480,8 +523,12 @@ def main() -> int:
         rd = out / "rollout"
         rd.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(rd / f"part{a.shard}.npz", **data)
+        # The exact weights that played, so a learner one cycle ahead (an
+        # overlapped chain) can audit these rollouts against them.
+        shutil.copy(live, rd / "behaviour.npz")
         meta = dict(cycle=state["cycle"], shard=a.shard, shards=a.shards,
                     model_sha=file_sha(prev / "model.pt"), parts=parts,
+                    behaviour_sha=file_sha(rd / "behaviour.npz"),
                     seconds=round(time.time() - t0),
                     games=sum(p["games"] for p in parts),
                     decisions=int(len(data["old_logp"])))
@@ -540,8 +587,9 @@ def main() -> int:
     history = (sd / "history.jsonl").open("a")
 
     if a.role == "learn":
-        data, parts, t_collect = load_rollouts(a.resume, state, model_sha)
-        step(a, state, model, optimizer, payload, config, data, parts, t_collect, out, history)
+        data, parts, t_collect, behaviour = load_rollouts(a.resume, state, model_sha, a.overlap)
+        step(a, state, model, optimizer, payload, config, data, parts, t_collect, out, history,
+             behaviour)
         shutil.rmtree(tmp, ignore_errors=True)
         print(f"learn done: cycle {state['cycle']}, {(time.time() - t0) / 60:.1f} min",
               flush=True)

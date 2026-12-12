@@ -33,6 +33,18 @@ or, for a service that must survive reboots from the first cycle on,
 `--source auto --seed siamrahman29/ptcg-ppo2-seed`: the seed is used only
 while the run has no finished learner.
 
+Overlapped (`--overlap`, with --parallel): cycle c's learner and the
+collectors for cycle c+1 run at the same time. The collectors play with the
+newest finished model, so the learner trains on rollouts one update old (PPO's
+clipped ratio is taken against the policy that played them, and the learner
+audits them against that saved model). Two collector sets, `col{j}` and
+`col{j}b`, take turns, so one set's finished output feeds the learner while the
+other set plays. A cycle then costs max(collect, learn) instead of the sum. The
+learners skip the evaluation games (checkpoints every 20 cycles go to the
+common arena). Kaggle allows 5 CPU sessions: use --parallel 4 with a CPU
+learner; with --learner-gpu, 5 collectors fit, and a CPU fallback learner waits
+for a free session.
+
 After a reboot, `--source auto` resumes from whichever learner holds the
 latest finished cycle, waiting for one that is still running, and reuses
 collectors that already finished that cycle. `scripts/systemd/ppo-chain.service`
@@ -329,6 +341,145 @@ def run_parallel(a) -> int:
         state, source, learner = new, f"{USER}/{slug}", 1 - learner
 
 
+def set_slugs(k: int, side: int) -> list[str]:
+    """Collector set 0 is `col{j}` (the non-overlapped chain's), set 1 `col{j}b`."""
+    return [f"ptcg-{JOB}-col{j}{'b' if side else ''}" for j in range(k)]
+
+
+def set_cycle(k: int, side: int) -> int | None:
+    """The cycle every collector of a set finished, or None (missing, failed, mixed)."""
+    slugs = set_slugs(k, side)
+    if any(status(s).startswith("UNKNOWN") for s in slugs):
+        return None
+    if any(v != "COMPLETE" for v in wait(slugs, 60, seen_timeout=0).values()):
+        return None
+    cycles = set()
+    for j, slug in enumerate(slugs):
+        dest = ROOT / f"out/kaggle_out/{JOB}-par/auto" / f"set{side}col{j}"
+        shutil.rmtree(dest, ignore_errors=True)
+        dest.mkdir(parents=True)
+        sh(["kaggle", "kernels", "output", f"{USER}/{slug}", "-p", str(dest),
+            "--file-pattern", r"part\d+\.json"])
+        metas = [json.loads(f.read_text()) for f in dest.rglob("part*.json")]
+        ok = [m for m in metas if m["shard"] == j and m["shards"] == k]
+        if not ok:
+            return None
+        cycles.add(ok[0]["cycle"])
+    return cycles.pop() if len(cycles) == 1 else None
+
+
+def run_overlap(a) -> int:
+    """Overlapped parallel chain: learner(c) runs beside collectors(c+1)."""
+    source = latest_learner(a.stale_minutes, a.seed) if a.source == "auto" else a.source
+    k = a.parallel
+    learner = 0
+    if source.split("/")[-1].startswith(f"ptcg-{JOB}-learn-"):
+        learner = 1 if source.endswith("-a") else 0
+    st = wait([source.split("/")[-1]], a.poll, seen_timeout=0)[source.split("/")[-1]]
+    if st != "COMPLETE":
+        log(f"source {source} ended {st}; chain not started")
+        return 1
+    state = pull(source.split("/")[-1], ROOT / f"out/kaggle_out/{JOB}-par/source")
+    log(f"source {source} at cycle {state.get('cycle')} (overlapped)")
+    if (state.get("cycle") or 0) >= a.until_cycle:
+        log(f"already at cycle {state.get('cycle')} (until {a.until_cycle}); chain done")
+        return 0
+    collect = (f"scripts/ppo_session.py --role collect --shards {k} --resume /kaggle/input "
+               f"--output out/ppo{{i}} --games {a.games} {a.extra}").strip()
+    learn = (f"scripts/ppo_session.py --role learn --overlap --no-eval --resume /kaggle/input "
+             f"--output out/ppo{{i}} --games {a.games} {a.extra}").strip()
+
+    def push_set(side: int, src: str) -> list[str]:
+        return [push(s.removeprefix("ptcg-"), [src],
+                     collect.replace("--shards", f"--shard {j} --shards"))
+                for j, s in enumerate(set_slugs(k, side))]
+
+    def finish_set(side: int, slugs: list[str], src: str, done: dict) -> bool:
+        for retry in range(2):
+            failed = [s for s, v in done.items() if v != "COMPLETE"]
+            if not failed:
+                return True
+            log(f"collectors failed: {failed}; retry {retry + 1}")
+            for s in failed:
+                j = set_slugs(k, side).index(s)
+                push(s.removeprefix("ptcg-"), [src],
+                     collect.replace("--shards", f"--shard {j} --shards"))
+            done.update(wait(failed, a.poll, limit=COLLECT_LIMIT))
+        return all(v == "COMPLETE" for v in done.values())
+
+    # Rollouts for the first learner: a finished set on this cycle or the one
+    # before (after a restart), else one collection round with nothing beside it.
+    cycle = state.get("cycle") or 0
+    ready = None
+    if a.source == "auto":
+        for side in (0, 1):
+            c = set_cycle(k, side)
+            if c is not None and (c == cycle or (c == cycle - 1 and state.get("calibrated"))):
+                if ready is None or c > ready[1]:
+                    ready = (side, c)
+    if ready is None:
+        slugs = push_set(0, source)
+        log(f"cycle {cycle}: {k} collectors pushed (bootstrap, set 0)")
+        if not finish_set(0, slugs, source, wait(slugs, a.poll, limit=COLLECT_LIMIT)):
+            log("bootstrap collectors failed twice; chain stopped")
+            return 1
+        ready = (0, cycle)
+    else:
+        log(f"cycle {cycle}: reusing collector set {ready[0]} (played cycle {ready[1]})")
+    fed = ready[0]
+    while True:
+        c0 = time.time()
+        cycle = state.get("cycle") or 0
+        play = 1 - fed
+        col_slugs = push_set(play, source)
+        name = f"{JOB}-learn-{'ab'[learner]}"
+        inputs = [source] + [f"{USER}/{s}" for s in set_slugs(k, fed)]
+        limit = LEARN_LIMIT + (CALIBRATE_EXTRA if not state.get("calibrated") else 0)
+        gpu = a.learner_gpu
+        slug = push(name, inputs, f"{learn} --device cuda", gpu=True, tries=2) if gpu else ""
+        if gpu and not slug:
+            log("GPU learner push failed; using CPU")
+            gpu = False
+        if not gpu:
+            slug = push(name, inputs, learn)
+        log(f"cycle {cycle}: learner {slug} ({'GPU' if gpu else 'CPU'}) on set {fed}, "
+            f"collectors set {play} on cycle {cycle}")
+        # The learner and this round's collectors finish independently.
+        lst = wait([slug], a.poll, limit=limit,
+                   queue_limit=GPU_QUEUE_LIMIT if gpu else None)[slug]
+        if lst != "COMPLETE" and gpu:
+            log(f"GPU learner {lst}; running cycle {cycle + 1}'s learner on CPU")
+            slug = push(name, inputs, learn)
+            lst = wait([slug], a.poll, limit=limit)[slug]
+        if lst != "COMPLETE":
+            log(f"{slug} ended {lst}; retrying once on CPU")
+            slug = push(name, inputs, learn)
+            lst = wait([slug], a.poll, limit=limit)[slug]
+        t_learn = time.time() - c0
+        cdone = wait(col_slugs, a.poll, limit=COLLECT_LIMIT, seen_timeout=900)
+        if not finish_set(play, col_slugs, source, cdone):
+            log(f"collectors failed twice: {cdone}; chain stopped")
+            return 1
+        dest = ROOT / f"out/kaggle_out/{JOB}-par" / f"c{cycle + 1:04d}"
+        new = pull(slug, dest) if lst == "COMPLETE" else {}
+        if lst != "COMPLETE" or new.get("cycle") is None:
+            log(f"{slug} ended {lst}; chain stopped")
+            return 1
+        h = last_history(dest)
+        log(f"cycle {new['cycle']} done in {(time.time() - c0) / 60:.1f} min "
+            f"(learn {t_learn / 60:.1f}, collectors waited "
+            f"{max(0.0, time.time() - c0 - t_learn) / 60:.1f}); lag {h.get('rollout_lag')} "
+            f"kl {h.get('heldout_global_approximate_kl', float('nan')):.4f} "
+            f"lr {new.get('learning_rate')}")
+        if h.get("checkpoint"):
+            log(f"checkpoint cycle{new['cycle']:04d}.npz saved for the common arena "
+                f"({dest}/**/checkpoints)")
+        if new["cycle"] >= a.until_cycle:
+            log(f"reached cycle {new['cycle']}; chain done")
+            return 0
+        state, source, learner, fed = new, f"{USER}/{slug}", 1 - learner, play
+
+
 def run_sessions(a) -> int:
     k = a.first
     source = a.init_kernel if k == 1 else f"{USER}/ptcg-{JOB}-s{k - 1:03d}"
@@ -387,6 +538,9 @@ def main() -> int:
                     help="kernel-name stem: ptcg-<prefix>-col0.. / -learn-a/b; also names "
                          "the local state dir and lock (run 1: ppo, run 2: ppo2)")
     ap.add_argument("--code-ds", default=CODE_DS, help="owner/slug of the code dataset")
+    ap.add_argument("--overlap", action="store_true",
+                    help="parallel: run each cycle's learner beside the next cycle's collectors "
+                         "(two collector sets; the learner trains on rollouts one update old)")
     ap.add_argument("--learner-gpu", action="store_true",
                     help="parallel: run each learner's update on a GPU notebook (collectors "
                          "stay on CPU); evaluation cycles save a checkpoint instead of playing")
@@ -402,7 +556,7 @@ def main() -> int:
         except OSError:
             log("another controller holds the lock; exiting")
             return 0
-        return run_parallel(a)
+        return run_overlap(a) if a.overlap else run_parallel(a)
     return run_sessions(a)
 
 
