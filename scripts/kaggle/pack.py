@@ -94,9 +94,13 @@ def stage(corpus: str | None, slug: str = CODE_SLUG) -> list[tuple[str, int]]:
     nets = 0
     for pat in NET_GLOBS:
         for f in sorted(ROOT.glob(pat)):
-            shutil.copy2(f, STAGE / "out" / f.name)
+            # Keep the path under out/: run configs name arena models as
+            # out/arena_models/<name>.npz (flattening them broke those specs).
+            rel = f.relative_to(ROOT)
+            (STAGE / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(f, STAGE / rel)
             nets += 1
-            manifest.append((f"out/{f.name}", f.stat().st_size))
+            manifest.append((str(rel), f.stat().st_size))
     if nets == 0:
         sys.exit("MISSING: no nets matched NET_GLOBS -- a kernel would run the fallback")
 

@@ -105,7 +105,11 @@ def collect_part(job: dict) -> dict:
     from tx.ppo import Sampler, pack_episodes, play_batched
 
     cards, _ = engine_tables()
-    learner = NumpyTransformer(job["model"])
+    if job.get("backend", "numpy") == "native":
+        from tx.native import NativeTransformer as Policy
+    else:
+        Policy = NumpyTransformer
+    learner = Policy(job["model"])
     enc = Encoder.for_contract(for_deck_module(job["deck"]), cards,
                                learner.header.get("contract") or {})
     if enc.contract_id != learner.header["contract_id"]:
@@ -155,7 +159,7 @@ def collect_part(job: dict) -> dict:
             them = Sampler(learner, enc, my_deck, rng, job["temperature"], memory=theirs)
         elif opp["kind"] == "snapshot":
             if name not in frozen:
-                frozen[name] = NumpyTransformer(job["snapshot_dir"] + "/" + opp["file"], enc)
+                frozen[name] = Policy(job["snapshot_dir"] + "/" + opp["file"], enc)
             them = Sampler(frozen[name], enc, my_deck, rng, job["temperature"], record=False,
                            memory=theirs)
         else:
@@ -218,7 +222,8 @@ def allocate(state: dict, games: int) -> dict[str, int]:
 
 def collect(state: dict, model_npz: Path, sdir: Path, games: int, workers: int,
             temperature: float, tmp: Path, shard: int = 0,
-            shards: int = 1, concurrency: int = 1) -> tuple[dict, list[dict]]:
+            shards: int = 1, concurrency: int = 1,
+            backend: str = "numpy") -> tuple[dict, list[dict]]:
     """Play this shard's share of the cycle's games. The full plan (allocation
     and order) depends only on the state, so `shards` notebooks given the same
     state split one cycle between them with no overlap."""
@@ -238,7 +243,7 @@ def collect(state: dict, model_npz: Path, sdir: Path, games: int, workers: int,
                          deck=deck_of(state),
                          pool=state["pool"], snapshot_dir=str(sdir), temperature=temperature,
                          seed=int(rng.integers(2**31)), out=str(tmp / f"part{w}.npz"),
-                         concurrency=concurrency,
+                         concurrency=concurrency, backend=backend,
                          episode_base=state["cycle"] * 100_000_000 + unit * 1_000_000))
     with get_context("spawn").Pool(workers) as pool:
         parts = pool.map(collect_part, jobs)
@@ -502,6 +507,9 @@ def main() -> int:
     ap.add_argument("--max-cycles", type=int, default=10_000)
     ap.add_argument("--games", type=int, default=5000)
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--policy-backend", choices=("native", "numpy"), default="native",
+                    help="collectors' Transformer forward pass: tx.native (C++, built on "
+                         "first use with g++) or NumPy")
     ap.add_argument("--concurrency", type=int, default=6,
                     help="games each worker plays at once, encoding them together "
                          "(1 = one at a time through the harness). 120 games on one "
@@ -547,7 +555,8 @@ def main() -> int:
         export_npz(model, dict(payload, stage="ppo", cycle=state["cycle"]), live)
         config = dict(DEFAULTS)
         data, parts = collect(state, live, prev / "snapshots", a.games, a.workers,
-                              config["temperature"], tmp, a.shard, a.shards, a.concurrency)
+                              config["temperature"], tmp, a.shard, a.shards, a.concurrency,
+                              a.policy_backend)
         rd = out / "rollout"
         rd.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(rd / f"part{a.shard}.npz", **data)
@@ -636,7 +645,8 @@ def main() -> int:
         c0 = time.time()
         export_npz(model, dict(payload, stage="ppo", cycle=state["cycle"]), live)
         data, parts = collect(state, live, snap_dir, a.games, a.workers,
-                              config["temperature"], tmp, concurrency=a.concurrency)
+                              config["temperature"], tmp, concurrency=a.concurrency,
+                              backend=a.policy_backend)
         t_collect = time.time() - c0
         updated = step(a, state, model, optimizer, payload, config, data, parts, t_collect,
                        out, history)
