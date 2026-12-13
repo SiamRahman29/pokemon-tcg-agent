@@ -78,8 +78,10 @@ EVAL_EXTRA = 90 * 60
 # update per --rates value) before its real update.
 CALIBRATE_EXTRA = 60 * 60
 # A GPU learner still QUEUED after this long runs on CPU instead: Kaggle's GPU
-# queue has held one for 40+ min, more than the ~9 min a GPU saves per cycle.
-GPU_QUEUE_LIMIT = 15 * 60
+# queue has held one for 40+ min. A GPU saves ~18 min per cycle (run 3: learn
+# 3.4 min on GPU, 22 on CPU), so a wait longer than a few minutes only adds to
+# the CPU fallback's time; GPU learners that start do so within ~1 min.
+GPU_QUEUE_LIMIT = 4 * 60
 SMALL = r"ppo_state\.json|history\.jsonl|summary\.json|candidates|checkpoints|\.log$|logs/"
 
 
