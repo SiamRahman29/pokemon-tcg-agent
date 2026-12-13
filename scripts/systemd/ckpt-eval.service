@@ -1,0 +1,30 @@
+# Checkpoint evaluator as a systemd user service, beside ppo-chain.service:
+# every checkpoint the chain pulls is evaluated (scripts/ckpt_eval.py: Kaggle
+# GPU notebook first, this machine as the fallback).
+#
+#   install:  ln -sf "$PWD/scripts/systemd/ckpt-eval.service" ~/.config/systemd/user/
+#             systemctl --user daemon-reload && systemctl --user enable --now ckpt-eval
+#   status:   systemctl --user status ckpt-eval; tail out/arena/ppo3/evals.log
+#   stop:     systemctl --user disable --now ckpt-eval
+#
+# A new run overrides ExecStart in a drop-in (ckpt-eval.service.d/run.conf),
+# as ppo-chain's until.conf does.
+[Unit]
+Description=PPO checkpoint evaluator (Kaggle GPU notebooks, local fallback)
+StartLimitIntervalSec=3600
+StartLimitBurst=4
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Kaggle/pokemon-tcg-agent
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
+ExecStartPre=/bin/sh -c 'until getent hosts www.kaggle.com >/dev/null; do sleep 10; done'
+TimeoutStartSec=30min
+ExecStart=%h/Kaggle/pokemon-tcg-agent/.venv/bin/python -u -X utf8 scripts/ckpt_eval.py --prefix ppo3 --run run3
+StandardOutput=append:%h/Kaggle/pokemon-tcg-agent/out/arena/ckpt_eval.log
+StandardError=inherit
+Restart=on-failure
+RestartSec=300
+
+[Install]
+WantedBy=default.target

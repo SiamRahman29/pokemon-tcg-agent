@@ -189,6 +189,17 @@ def pull(slug: str, dest: Path) -> dict:
     return json.loads(states[0].read_text()) if states else {}
 
 
+def prune_checkpoints(latest: Path) -> None:
+    """Every pull carries all checkpoints so far (~4 MB each); keep only the
+    copies in `latest`, or 120 cycles would hold ~1.2 GB of duplicates."""
+    if not any(latest.rglob("checkpoints/*.npz")):
+        return
+    for old in latest.parent.glob("c[0-9]*"):
+        if old != latest:
+            for f in old.rglob("checkpoints/*.npz"):
+                f.unlink()
+
+
 def last_history(dest: Path) -> dict:
     hist = list(dest.rglob("history.jsonl"))
     lines = hist[0].read_text().splitlines() if hist else []
@@ -334,6 +345,7 @@ def run_parallel(a) -> int:
         if st != "COMPLETE" or new.get("cycle") is None:
             log(f"{slug} ended {st}; chain stopped")
             return 1
+        prune_checkpoints(dest)
         h = last_history(dest)
         log(f"cycle {new['cycle']} done in {(time.time() - c0) / 60:.1f} min "
             f"(collect {t_col / 60:.1f}, learn {(time.time() - c0 - t_col) / 60:.1f}); "
@@ -479,6 +491,7 @@ def run_overlap(a) -> int:
         if lst != "COMPLETE" or new.get("cycle") is None:
             log(f"{slug} ended {lst}; chain stopped")
             return 1
+        prune_checkpoints(dest)
         h = last_history(dest)
         log(f"cycle {new['cycle']} done in {(time.time() - c0) / 60:.1f} min "
             f"(learn {t_learn / 60:.1f}, collectors waited "

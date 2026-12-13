@@ -52,7 +52,15 @@ TEACHER_SCORE = {} if RUN.name != "run1" else {"v10": 0.585, "crustle": 0.784, "
 
 
 def resolve(path: str) -> str:
-    """A .npz path, or a directory holding exactly one model.npz (Kaggle inputs)."""
+    """A .npz path, a directory holding exactly one model.npz (Kaggle inputs),
+    or a glob: a PPO checkpoint is carried by both learner kernels' outputs
+    (identical copies), so an eval job attaches both and takes the first."""
+    if any(ch in path for ch in "*?["):
+        base = Path("/") if Path(path).is_absolute() else ROOT
+        found = sorted(base.glob(path.lstrip("/")))
+        if not found:
+            raise SystemExit(f"{path}: no match")
+        return str(found[0])
     p = Path(path) if Path(path).is_absolute() else ROOT / path
     if not p.is_dir():
         return path
