@@ -100,10 +100,18 @@ def sh(cmd: list[str], timeout: int = 600) -> str:
     return (r.stdout or "") + (r.stderr or "")
 
 
+# Kernels seen QUEUED or RUNNING since their latest push: only for those is a
+# COMPLETE the new version's. Shared by every wait, so a kernel polled while
+# another is awaited (wait's `watch`) is not taken for one never started.
+SEEN: set[str] = set()
+
+
 def status(slug: str) -> str:
     out = sh(["kaggle", "kernels", "status", f"{USER}/{slug}"], timeout=120)
     for word in ("COMPLETE", "ERROR", "CANCEL", "RUNNING", "QUEUED"):
         if word in out:
+            if word in ("QUEUED", "RUNNING"):
+                SEEN.add(slug)
             return word
     return "UNKNOWN: " + out.strip()[-200:]
 
@@ -122,6 +130,7 @@ def push(job: str, inputs: list[str], cmd: str, gpu: bool = False, tries: int = 
     for attempt in range(tries):
         out = sh(args)
         if "successfully pushed" in out:
+            SEEN.discard(f"ptcg-{job}")
             return f"ptcg-{job}"
         log(f"push {job} failed (attempt {attempt + 1}): {out.strip()[-300:]}")
         if attempt + 1 < tries:
@@ -132,15 +141,17 @@ def push(job: str, inputs: list[str], cmd: str, gpu: bool = False, tries: int = 
 
 
 def wait(slugs: list[str], poll: int, seen_timeout: int = 900,
-         limit: float | None = None, queue_limit: float | None = None) -> dict[str, str]:
+         limit: float | None = None, queue_limit: float | None = None,
+         watch: list[str] = ()) -> dict[str, str]:
     """Wait until every kernel finishes. A just-pushed kernel can still report
     its PREVIOUS version's COMPLETE for a short while, so a final status only
     counts after the kernel has been seen QUEUED or RUNNING (or after
     `seen_timeout` seconds). A kernel still unfinished after `limit` seconds
     ends as TIMEOUT: a notebook can hang in RUNNING until Kaggle's 12 h cutoff.
-    One never seen RUNNING after `queue_limit` seconds ends as QUEUE_TIMEOUT."""
+    One never seen RUNNING after `queue_limit` seconds ends as QUEUE_TIMEOUT.
+    `watch` kernels are polled too, only to note that they started: collectors
+    that finish while the learner is awaited then count without `seen_timeout`."""
     t0 = time.time()
-    seen = {s: False for s in slugs}
     started: dict[str, float] = {}
     final: dict[str, str] = {}
     while len(final) < len(slugs):
@@ -148,8 +159,6 @@ def wait(slugs: list[str], poll: int, seen_timeout: int = 900,
             if s in final:
                 continue
             st = status(s)
-            if st in ("QUEUED", "RUNNING"):
-                seen[s] = True
             if st == "RUNNING" and s not in started:
                 started[s] = time.time()
                 if queue_limit is not None:
@@ -159,8 +168,11 @@ def wait(slugs: list[str], poll: int, seen_timeout: int = 900,
                 final[s] = "QUEUE_TIMEOUT"
                 continue
             elif st in ("COMPLETE", "ERROR", "CANCEL") and (
-                    seen[s] or time.time() - t0 > seen_timeout):
+                    s in SEEN or time.time() - t0 > seen_timeout):
                 final[s] = st
+        for s in watch:
+            if s not in SEEN:
+                status(s)
         if limit is not None and time.time() - t0 > limit:
             final.update({s: "TIMEOUT" for s in slugs if s not in final})
         if len(final) < len(slugs):
@@ -448,15 +460,15 @@ def run_overlap(a) -> int:
             f"collectors set {play} on cycle {cycle}")
         # The learner and this round's collectors finish independently.
         lst = wait([slug], a.poll, limit=limit,
-                   queue_limit=GPU_QUEUE_LIMIT if gpu else None)[slug]
+                   queue_limit=GPU_QUEUE_LIMIT if gpu else None, watch=col_slugs)[slug]
         if lst != "COMPLETE" and gpu:
             log(f"GPU learner {lst}; running cycle {cycle + 1}'s learner on CPU")
             slug = push(name, inputs, learn)
-            lst = wait([slug], a.poll, limit=limit)[slug]
+            lst = wait([slug], a.poll, limit=limit, watch=col_slugs)[slug]
         if lst != "COMPLETE":
             log(f"{slug} ended {lst}; retrying once on CPU")
             slug = push(name, inputs, learn)
-            lst = wait([slug], a.poll, limit=limit)[slug]
+            lst = wait([slug], a.poll, limit=limit, watch=col_slugs)[slug]
         t_learn = time.time() - c0
         cdone = wait(col_slugs, a.poll, limit=COLLECT_LIMIT, seen_timeout=900)
         if not finish_set(play, col_slugs, source, cdone):
