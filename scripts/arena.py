@@ -212,6 +212,12 @@ def build_agent(spec: str, deck: list[int],
         path, *flags = spec.split(":", 1)[1].split(",")
         digest = hashlib.md5((ROOT / path).read_bytes()).hexdigest()[:8]
         agent = TxAgent(list(deck), str(ROOT / path), engine_tables()[0])
+        if os.environ.get("TX_BACKEND") == "native":
+            # Same greedy `decide`, with the collectors' C++ forward pass
+            # (tx.native; logits match NumPy to ~1e-5, the tie tolerance) --
+            # for evaluations only: the submission stays NumPy.
+            from tx.native import NativeTransformer
+            agent.model = NativeTransformer(str(ROOT / path))
         if "legacy6" in flags:
             # What every run-1 bundle shipped (58878222, 58941360, 59011757):
             # the encoder raised on a board past 6 Pokemon and the bundle's
