@@ -138,10 +138,14 @@ def on_kaggle(a, cycle: int, dest: Path, events: Path) -> bool:
 
 def locally(a, cycle: int, path: Path, dest: Path, events: Path) -> bool:
     env = dict(os.environ, TX_BACKEND="native", PTCG_RUN=a.run)
-    model = str(path.relative_to(ROOT))
+    dest.mkdir(parents=True, exist_ok=True)
+    # Our own copy: the chain deletes older pulls' checkpoint copies as new
+    # cycles arrive (every ~7 min), and each matchup reloads the model.
+    own = dest / path.name
+    shutil.copyfile(path, own)
+    model = str(own.relative_to(ROOT))
     t0 = time.time()
     procs = []
-    dest.mkdir(parents=True, exist_ok=True)
     for i in range(a.local_shards):
         shutil.rmtree(dest / f"s{i}", ignore_errors=True)
         cmd = [sys.executable, "-X", "utf8", str(ROOT / "scripts/tx_eval.py"),
