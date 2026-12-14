@@ -192,6 +192,8 @@ def main() -> int:
     ap.add_argument("--watch", nargs="*", default=["tx_grimmsnarl", "tx_ogerpon"],
                     help="opponents echoed in the one-line result")
     ap.add_argument("--no-kaggle", action="store_true", help="always evaluate locally")
+    ap.add_argument("--from-cycle", type=int, default=0,
+                    help="skip checkpoints before this cycle (evaluate only the later ones)")
     ap.add_argument("--poll", type=int, default=300)
     ap.add_argument("--once", action="store_true", help="evaluate what is there, then exit")
     a = ap.parse_args()
@@ -203,7 +205,8 @@ def main() -> int:
     while True:
         for cycle, path in sorted(checkpoints(a.prefix).items()):
             dest = base / f"c{cycle:04d}"
-            if (dest / "summary.json").exists() or failures.get(cycle, 0) >= 2:
+            if (cycle < a.from_cycle or (dest / "summary.json").exists()
+                    or failures.get(cycle, 0) >= 2):
                 continue
             ok = (not a.no_kaggle) and on_kaggle(a, cycle, dest, events)
             if not ok and not locally(a, cycle, path, dest, events):
