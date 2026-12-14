@@ -93,11 +93,16 @@ def on_kaggle(a, cycle: int, dest: Path, events: Path) -> bool:
             "--kernel-input", f"{USER}/ptcg-{a.prefix}-learn-a",
             "--kernel-input", f"{USER}/ptcg-{a.prefix}-learn-b",
             "--kernel-input", a.distilled_kernel]
+    slug = f"ptcg-{job}"
+    if status(slug) == "QUEUED":
+        # Left queued by an earlier run of this watcher: a second push would
+        # only queue behind it (and count against the 2-session GPU cap).
+        log(events, f"cycle {cycle}: {slug} is still queued from before; running locally")
+        return False
     out = sh(push)
     if "successfully pushed" not in out:
         log(events, f"cycle {cycle}: Kaggle push failed ({out.strip()[-160:]}); running locally")
         return False
-    slug = f"ptcg-{job}"
     log(events, f"cycle {cycle}: pushed {slug} (GPU notebook)")
     t0, started = time.time(), False
     while True:
@@ -178,7 +183,8 @@ def main() -> int:
     ap.add_argument("--scale", type=float, default=0.5)
     ap.add_argument("--kaggle-shards", type=int, default=4)
     ap.add_argument("--local-shards", type=int, default=6)
-    ap.add_argument("--queue-minutes", type=float, default=60)
+    ap.add_argument("--queue-minutes", type=float, default=10,
+                    help="GPU queue wait before running locally (a local half-scale eval takes ~10 min)")
     ap.add_argument("--watch", nargs="*", default=["tx_grimmsnarl", "tx_ogerpon"],
                     help="opponents echoed in the one-line result")
     ap.add_argument("--no-kaggle", action="store_true", help="always evaluate locally")
