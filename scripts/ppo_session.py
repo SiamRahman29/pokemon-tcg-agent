@@ -88,6 +88,27 @@ def run_of(state: dict) -> str:
     return state.get("run", "run1")
 
 
+def repool(state: dict, name: str) -> None:
+    """Continue a chain against another run's opponents (same hero deck): the
+    arena entries are replaced by run `name`'s; self and the snapshots stay,
+    and recent scores are kept for opponents still in the pool. Idempotent, so
+    an overlapped chain can pass it to every learner."""
+    import run_config
+    run = run_config.get(name)
+    if run.deck != state.get("deck", run.deck):
+        raise SystemExit(f"--repool {name}: it plays {run.deck}, this chain {state['deck']}")
+    if state.get("run") == run.name:
+        return
+    own = [o for o in state["pool"] if o["kind"] == "self"]
+    snaps = [o for o in state["pool"] if o["kind"] == "snapshot"]
+    state["pool"] = own + base_pool(run) + snaps
+    names = {o["name"] for o in state["pool"]}
+    state["recent"] = {k: v for k, v in state["recent"].items() if k in names}
+    print(f"repooled from {state.get('run')} to {run.name}: "
+          f"{len(state['pool'])} opponents", flush=True)
+    state["run"] = run.name
+
+
 def deck_of(state: dict) -> str:
     return state.get("deck", "grimmsnarl")
 
@@ -573,6 +594,9 @@ def main() -> int:
                     help="learn: also accept rollouts played one cycle earlier (an overlapped "
                          "chain); they are audited against the model that played them")
     ap.add_argument("--snapshot-every", type=int, default=10)
+    ap.add_argument("--repool", metavar="RUN",
+                    help="resumed chain: switch to run RUN's opponent pool (same deck); "
+                         "keeps self, snapshots and their scores")
     ap.add_argument("--mix", choices=("v1", "v2"),
                     help="opponent mix (see allocate); recorded in the state. "
                          "Default: v2 for a fresh run 4+, else what the state has")
@@ -657,6 +681,8 @@ def main() -> int:
     if a.mix:
         # Saved with this cycle's state, so the next cycle's collectors use it.
         state["mix"] = a.mix
+    if a.repool and prev is not None:
+        repool(state, a.repool)
     config = dict(DEFAULTS)
     if a.updates:
         config["updates"] = a.updates

@@ -195,8 +195,21 @@ def _run7() -> Run:
     return _hero_run_dec15("run7", "banette_pg", BANETTE_NET, "meta_banette")
 
 
+# Run 8 (2026-12-15): the Ogerpon refresh. Run 2's chain (cycle 60, trained
+# against rule bots and the all-decks BC pilots) resumes with
+# `ppo_session.py --repool run8 --mix v2` against the Dec 15 pool. Its own BC
+# pilot and run 2's model (the chain's own past) leave the opponent list.
+def _run8() -> Run:
+    meta = [o for k, o in _meta_dec15().items() if k not in ("meta_ogerpon", "tx_ogerpon")]
+    return Run(name="run8", deck="teal_mask_ogerpon_pg",
+               teacher_net=os.environ.get("PTCG_TEACHER_NET", "out/policy_pg_teacher.npz"),
+               teacher_flags=PURE_NET,
+               opponents=[(n, s, d, 2) for n, s, d in RULE_BOTS] + meta,
+               mirror_weight=16)
+
+
 RUNS = {"run1": _run1, "run2": _run2, "run3": _run3, "run4": _run4, "run5": _run5,
-        "run6": _run6, "run7": _run7}
+        "run6": _run6, "run7": _run7, "run8": _run8}
 
 
 def get(name: str | None = None) -> Run:
