@@ -82,7 +82,10 @@ def on_kaggle(a, cycle: int, dest: Path, events: Path) -> bool:
     """Run the eval as a Kaggle GPU-notebook job; True when its results are in dest."""
     job = f"{a.prefix}-eval-c{cycle:04d}"
     model = f"/kaggle/input/notebooks/{USER}/ptcg-{a.prefix}-learn-*/out/ppo0/state/checkpoints/cycle{cycle:04d}.npz"
-    distilled = f"/kaggle/input/notebooks/{a.distilled_kernel}/out/tx_model0/model.npz"
+    # No distilled kernel: --distilled is a repo path the code dataset carries
+    # (e.g. a frozen out/arena_models/ model, the baseline of a resumed chain).
+    distilled = (f"/kaggle/input/notebooks/{a.distilled_kernel}/out/tx_model0/model.npz"
+                 if a.distilled_kernel else a.distilled)
     cmd = (f"TX_BACKEND=native PTCG_RUN={a.run} scripts/tx_eval.py {eval_args(a, model, distilled)} "
            f"--shard {{i}} --shards {a.kaggle_shards} --out out/tx_eval/s{{i}}")
     push = [sys.executable, "-X", "utf8", str(ROOT / "scripts/kaggle/launch.py"), "push",
@@ -91,8 +94,9 @@ def on_kaggle(a, cycle: int, dest: Path, events: Path) -> bool:
             "--then", f"PTCG_RUN={a.run} scripts/tx_eval.py --summarize out/tx_eval",
             "--collect", "out/tx_eval,out/logs",
             "--kernel-input", f"{USER}/ptcg-{a.prefix}-learn-a",
-            "--kernel-input", f"{USER}/ptcg-{a.prefix}-learn-b",
-            "--kernel-input", a.distilled_kernel]
+            "--kernel-input", f"{USER}/ptcg-{a.prefix}-learn-b"]
+    if a.distilled_kernel:
+        push += ["--kernel-input", a.distilled_kernel]
     slug = f"ptcg-{job}"
     if status(slug) == "QUEUED":
         # Left queued by an earlier run of this watcher: a second push would
@@ -180,7 +184,7 @@ def main() -> int:
     ap.add_argument("--prefix", default="ppo3")
     ap.add_argument("--run", default="run3")
     ap.add_argument("--distilled-kernel", default=f"{USER}/ptcg-tx-train-v3",
-                    help="kernel whose output holds out/tx_model0/model.npz")
+                    help="kernel whose output holds out/tx_model0/model.npz; empty: --distilled is a path the code dataset carries")
     ap.add_argument("--distilled", default="out/tx_model_v3/out/tx_model0/model.npz",
                     help="local copy of the same model, for local evals")
     ap.add_argument("--code-ds", default=f"{USER}/ptcg-teacher-code")
