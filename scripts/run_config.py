@@ -112,7 +112,50 @@ def _run3() -> Run:
                mirror_weight=16)
 
 
-RUNS = {"run1": _run1, "run2": _run2, "run3": _run3}
+# Runs 4 and 5 (2026-12-15): strong Lucario and Excadrill agents, to play in the
+# arena and the PPO pool as real ladder opponents (the meta_* pilots above are
+# the all-decks BC net, no PPO). Each hero's teacher is a BC net trained only on
+# that deck's top players (`bc-luca-v1`, `bc-exca-v1`, the bc-draga-v1 recipe).
+# The other meta decks get their deck-specific BC net where one exists, and the
+# pool adds our Dragapult (run 3 c220) beside the run-1 and run-2 models.
+LUCA_NET = "out/policy_pg_luca.npz"
+EXCA_NET = "out/policy_pg_exca.npz"
+DRAGA_NET = "out/policy_pg_draga.npz"
+
+
+def _meta45() -> dict[str, tuple[str, str, str, int]]:
+    return {o[0]: o for o in [
+        ("meta_dragapult", f"bc:meta_dragapult,net={DRAGA_NET},{PURE_NET}", "dragapult_pg", 4),
+        ("meta_excadrill", f"bc:meta_excadrill,net={EXCA_NET},{PURE_NET}", "mega_excadrill_pg", 6),
+        ("meta_ogerpon", f"bc:meta_ogerpon,net={OGER_NET},{PURE_NET}", "teal_mask_ogerpon_pg", 6),
+        ("meta_lucario", f"bc:meta_lucario,net={LUCA_NET},{PURE_NET}", "mega_lucario_pg", 4),
+        ("meta_alakazam", f"bc:meta_alakazam,net={PILOT_NET},{PURE_NET}", "alakazam_pg", 2),
+        ("meta_lopunny", f"bc:meta_lopunny,net={PILOT_NET},{PURE_NET}", "mega_lopunny_pg", 2),
+        ("tx_dragapult", "tx:out/arena_models/run3_c0220.npz", "dragapult_pg", 6),
+        ("tx_ogerpon", "tx:out/arena_models/run2_c0060.npz", "teal_mask_ogerpon_pg", 4),
+        ("tx_grimmsnarl", "tx:out/arena_models/run1_c0060.npz", "grimmsnarl", 2),
+    ]}
+
+
+def _hero_run(name: str, deck: str, env_net: str, net: str, mirror: str) -> Run:
+    # The mirror is the teacher itself (mirror_weight), so the hero deck's own
+    # BC pilot is left out of the opponent list.
+    meta = [o for k, o in _meta45().items() if k != mirror]
+    return Run(name=name, deck=deck, teacher_net=os.environ.get(env_net, net),
+               teacher_flags=PURE_NET,
+               opponents=[(n, s, d, 3) for n, s, d in RULE_BOTS] + meta,
+               mirror_weight=16)
+
+
+def _run4() -> Run:
+    return _hero_run("run4", "mega_lucario_pg", "PTCG_TEACHER_NET", LUCA_NET, "meta_lucario")
+
+
+def _run5() -> Run:
+    return _hero_run("run5", "mega_excadrill_pg", "PTCG_TEACHER_NET", EXCA_NET, "meta_excadrill")
+
+
+RUNS = {"run1": _run1, "run2": _run2, "run3": _run3, "run4": _run4, "run5": _run5}
 
 
 def get(name: str | None = None) -> Run:
