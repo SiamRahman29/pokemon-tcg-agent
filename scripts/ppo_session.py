@@ -89,24 +89,28 @@ def run_of(state: dict) -> str:
 
 
 def repool(state: dict, name: str) -> None:
-    """Continue a chain against another run's opponents (same hero deck): the
-    arena entries are replaced by run `name`'s; self and the snapshots stay,
-    and recent scores are kept for opponents still in the pool. Idempotent, so
-    an overlapped chain can pass it to every learner."""
+    """Train against run `name`'s opponents (same hero deck): the arena entries
+    are rebuilt from run_config; self and the snapshots stay, and recent scores
+    are kept for opponents still in the pool with the same spec. A chain passes
+    it to every learner, so the pool follows run_config (population models
+    appearing as they are frozen); a no-op when nothing changed."""
     import run_config
     run = run_config.get(name)
     if run.deck != state.get("deck", run.deck):
         raise SystemExit(f"--repool {name}: it plays {run.deck}, this chain {state['deck']}")
-    if state.get("run") == run.name:
-        return
     own = [o for o in state["pool"] if o["kind"] == "self"]
     snaps = [o for o in state["pool"] if o["kind"] == "snapshot"]
-    state["pool"] = own + base_pool(run) + snaps
-    names = {o["name"] for o in state["pool"]}
-    state["recent"] = {k: v for k, v in state["recent"].items() if k in names}
-    print(f"repooled from {state.get('run')} to {run.name}: "
-          f"{len(state['pool'])} opponents", flush=True)
-    state["run"] = run.name
+    pool = own + base_pool(run) + snaps
+    if state.get("run") == run.name and pool == state["pool"]:
+        return
+    old = {o["name"]: o.get("spec") for o in state["pool"]}
+    # A changed spec under the same name (a population model refreshed in
+    # place) is a new opponent: its old scores no longer apply.
+    state["recent"] = {k: v for k, v in state["recent"].items()
+                       if any(o["name"] == k and o.get("spec") == old.get(k) for o in pool)}
+    print(f"repooled from {state.get('run')} to {run.name}: {len(pool)} opponents "
+          f"({sorted(set(o['name'] for o in pool) - set(old))} new)", flush=True)
+    state["pool"], state["run"] = pool, run.name
 
 
 def deck_of(state: dict) -> str:

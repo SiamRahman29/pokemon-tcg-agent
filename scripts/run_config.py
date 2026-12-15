@@ -14,6 +14,7 @@ every opponent regardless and use their own weighting.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from dataclasses import dataclass, field
 
 # The 8 rule bots that run cleanly on the Playground engine (run 1's pool).
@@ -147,12 +148,14 @@ def _hero_run(name: str, deck: str, env_net: str, net: str, mirror: str) -> Run:
                mirror_weight=16)
 
 
+# Runs 4-5 were seeded on the _meta45 pool; from the population turns on
+# (2026-12-15) they train on the Dec 15 pool like the rest (via --repool).
 def _run4() -> Run:
-    return _hero_run("run4", "mega_lucario_pg", "PTCG_TEACHER_NET", LUCA_NET, "meta_lucario")
+    return _hero_run_dec15("run4", "mega_lucario_pg", LUCA_NET)
 
 
 def _run5() -> Run:
-    return _hero_run("run5", "mega_excadrill_pg", "PTCG_TEACHER_NET", EXCA_NET, "meta_excadrill")
+    return _hero_run_dec15("run5", "mega_excadrill_pg", EXCA_NET)
 
 
 # Runs 6 and 7 (2026-12-15): Hydrapple and Banette, the rising decks of the
@@ -161,9 +164,20 @@ def _run5() -> Run:
 # are BC nets on the Dec 4-14 corpus (`pds-pg-v2`); the earlier corpus ends
 # Dec 3, before either deck was played. Weights follow the Dec 8-14 shares:
 # Lucario 29, Dragapult 22, Ogerpon 22, Alakazam 6, Excadrill 6 (falling),
-# Banette 5, Hydrapple 5 (rising), Lopunny 2. Runs 4-5 keep their pool.
+# Banette 5, Hydrapple 5 (rising), Lopunny 2.
 HYDRA_NET = "out/policy_pg_hydra.npz"
 BANETTE_NET = "out/policy_pg_banette.npz"
+
+
+# The population (2026-12-15, user: build every opponent deck up first, PPO in
+# turns). scripts/population.py freezes each deck's checkpoint at the end of its
+# turn as out/arena_models/pop_<tag>.npz and repacks; the entry appears in every
+# pool once the file exists (here and in the code dataset), and its deck's BC
+# pilot drops to half weight. Chains pick changes up through --repool.
+POP = {"lucario": "mega_lucario_pg", "excadrill": "mega_excadrill_pg",
+       "hydrapple": "hydrapple_pg", "banette": "banette_pg", "ogerpon": "teal_mask_ogerpon_pg"}
+POP_WEIGHT = {"lucario": 6, "excadrill": 2, "hydrapple": 4, "banette": 3, "ogerpon": 4}
+_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _meta_dec15() -> dict[str, tuple[str, str, str, int]]:
@@ -172,15 +186,28 @@ def _meta_dec15() -> dict[str, tuple[str, str, str, int]]:
                 "tx_ogerpon": 4, "meta_alakazam": 2, "meta_excadrill": 2, "meta_lopunny": 1,
                 "tx_grimmsnarl": 1}
     m = {k: (n, s, d, reweight.get(k, w)) for k, (n, s, d, w) in m.items()}
-    m["meta_hydrapple"] = ("meta_hydrapple", f"bc:meta_hydrapple,net={HYDRA_NET},{PURE_NET}",
-                           "hydrapple_pg", 4)
-    m["meta_banette"] = ("meta_banette", f"bc:meta_banette,net={BANETTE_NET},{PURE_NET}",
-                         "banette_pg", 3)
+    # The new decks' BC pilots join once their nets exist (bc-hydra-v1 and
+    # bc-banette-v1 are trained after this pool goes live).
+    for name, net, deck, w in (("meta_hydrapple", HYDRA_NET, "hydrapple_pg", 4),
+                               ("meta_banette", BANETTE_NET, "banette_pg", 3)):
+        if (_ROOT / net).exists():
+            m[name] = (name, f"bc:{name},net={net},{PURE_NET}", deck, w)
+    for tag, deck in POP.items():
+        path = f"out/arena_models/pop_{tag}.npz"
+        if not (_ROOT / path).exists():
+            continue
+        m[f"tx_{tag}"] = (f"tx_{tag}", f"tx:{path}", deck, POP_WEIGHT[tag])
+        bc = f"meta_{tag}"
+        if bc in m:
+            n, s, d, w = m[bc]
+            m[bc] = (n, s, d, max(1, w // 2))
     return m
 
 
-def _hero_run_dec15(name: str, deck: str, net: str, mirror: str) -> Run:
-    meta = [o for k, o in _meta_dec15().items() if k != mirror]
+def _hero_run_dec15(name: str, deck: str, net: str) -> Run:
+    # Every opponent on the hero's own deck leaves the list: the mirror is the
+    # teacher (mirror_weight), self-play and the chain's own snapshots.
+    meta = [o for o in _meta_dec15().values() if o[2] != deck]
     return Run(name=name, deck=deck, teacher_net=os.environ.get("PTCG_TEACHER_NET", net),
                teacher_flags=PURE_NET,
                opponents=[(n, s, d, 2) for n, s, d in RULE_BOTS] + meta,
@@ -188,11 +215,11 @@ def _hero_run_dec15(name: str, deck: str, net: str, mirror: str) -> Run:
 
 
 def _run6() -> Run:
-    return _hero_run_dec15("run6", "hydrapple_pg", HYDRA_NET, "meta_hydrapple")
+    return _hero_run_dec15("run6", "hydrapple_pg", HYDRA_NET)
 
 
 def _run7() -> Run:
-    return _hero_run_dec15("run7", "banette_pg", BANETTE_NET, "meta_banette")
+    return _hero_run_dec15("run7", "banette_pg", BANETTE_NET)
 
 
 # Run 8 (2026-12-15): the Ogerpon refresh. Run 2's chain (cycle 60, trained
@@ -200,12 +227,7 @@ def _run7() -> Run:
 # `ppo_session.py --repool run8 --mix v2` against the Dec 15 pool. Its own BC
 # pilot and run 2's model (the chain's own past) leave the opponent list.
 def _run8() -> Run:
-    meta = [o for k, o in _meta_dec15().items() if k not in ("meta_ogerpon", "tx_ogerpon")]
-    return Run(name="run8", deck="teal_mask_ogerpon_pg",
-               teacher_net=os.environ.get("PTCG_TEACHER_NET", "out/policy_pg_teacher.npz"),
-               teacher_flags=PURE_NET,
-               opponents=[(n, s, d, 2) for n, s, d in RULE_BOTS] + meta,
-               mirror_weight=16)
+    return _hero_run_dec15("run8", "teal_mask_ogerpon_pg", "out/policy_pg_teacher.npz")
 
 
 RUNS = {"run1": _run1, "run2": _run2, "run3": _run3, "run4": _run4, "run5": _run5,
