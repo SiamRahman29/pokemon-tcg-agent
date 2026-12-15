@@ -89,14 +89,16 @@ def turn(a, st: dict, tag: str, prefix: str, run: str, seed: str, start: int) ->
     cmd = PY + [str(ROOT / "scripts/ppo_chain.py"), "--parallel", "4", "--prefix", prefix,
                 "--source", "auto", "--seed", f"{pc.USER}/{seed}", "--until-cycle", str(target),
                 "--overlap", "--extra", f"--repool {run} --mix v2"]
-    for attempt in range(3):
+    # A chain also exits when its pushes hit the 5-CPU-session cap (another job
+    # holding a session, e.g. a corpus build), so allow ~3 h of retries.
+    for attempt in range(12):
         rc = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=ROOT).returncode
         if rc == 0:
             break
         pc.log(f"{prefix} chain exited {rc} (attempt {attempt + 1}); retrying in 5 min")
         time.sleep(300)
     else:
-        pc.log(f"{prefix}: chain failed 3 times; skipping {tag} this round")
+        pc.log(f"{prefix}: chain failed 12 times; skipping {tag} this round")
         st["turn"] = None
         save(st)
         return False
