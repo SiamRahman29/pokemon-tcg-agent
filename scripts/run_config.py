@@ -155,7 +155,48 @@ def _run5() -> Run:
     return _hero_run("run5", "mega_excadrill_pg", "PTCG_TEACHER_NET", EXCA_NET, "meta_excadrill")
 
 
-RUNS = {"run1": _run1, "run2": _run2, "run3": _run3, "run4": _run4, "run5": _run5}
+# Runs 6 and 7 (2026-12-15): Hydrapple and Banette, the rising decks of the
+# Dec 8-14 census (Hydrapple 22% of the 1400+ band, winning 56.5%; Banette
+# 3% -> 7%). Lists: `census_decklist.py --pick best` over Dec 8-14. Teachers
+# are BC nets on the Dec 4-14 corpus (`pds-pg-v2`); the earlier corpus ends
+# Dec 3, before either deck was played. Weights follow the Dec 8-14 shares:
+# Lucario 29, Dragapult 22, Ogerpon 22, Alakazam 6, Excadrill 6 (falling),
+# Banette 5, Hydrapple 5 (rising), Lopunny 2. Runs 4-5 keep their pool.
+HYDRA_NET = "out/policy_pg_hydra.npz"
+BANETTE_NET = "out/policy_pg_banette.npz"
+
+
+def _meta_dec15() -> dict[str, tuple[str, str, str, int]]:
+    m = _meta45()
+    reweight = {"meta_lucario": 6, "meta_dragapult": 4, "tx_dragapult": 6, "meta_ogerpon": 4,
+                "tx_ogerpon": 4, "meta_alakazam": 2, "meta_excadrill": 2, "meta_lopunny": 1,
+                "tx_grimmsnarl": 1}
+    m = {k: (n, s, d, reweight.get(k, w)) for k, (n, s, d, w) in m.items()}
+    m["meta_hydrapple"] = ("meta_hydrapple", f"bc:meta_hydrapple,net={HYDRA_NET},{PURE_NET}",
+                           "hydrapple_pg", 4)
+    m["meta_banette"] = ("meta_banette", f"bc:meta_banette,net={BANETTE_NET},{PURE_NET}",
+                         "banette_pg", 3)
+    return m
+
+
+def _hero_run_dec15(name: str, deck: str, net: str, mirror: str) -> Run:
+    meta = [o for k, o in _meta_dec15().items() if k != mirror]
+    return Run(name=name, deck=deck, teacher_net=os.environ.get("PTCG_TEACHER_NET", net),
+               teacher_flags=PURE_NET,
+               opponents=[(n, s, d, 2) for n, s, d in RULE_BOTS] + meta,
+               mirror_weight=16)
+
+
+def _run6() -> Run:
+    return _hero_run_dec15("run6", "hydrapple_pg", HYDRA_NET, "meta_hydrapple")
+
+
+def _run7() -> Run:
+    return _hero_run_dec15("run7", "banette_pg", BANETTE_NET, "meta_banette")
+
+
+RUNS = {"run1": _run1, "run2": _run2, "run3": _run3, "run4": _run4, "run5": _run5,
+        "run6": _run6, "run7": _run7}
 
 
 def get(name: str | None = None) -> Run:
