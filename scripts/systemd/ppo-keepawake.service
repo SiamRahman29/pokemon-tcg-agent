@@ -1,0 +1,21 @@
+# Holds a sleep inhibitor while ppo-chain.service runs. The chain started at
+# boot cannot take one itself (polkit refuses it before anyone logs in, see
+# inhibit-or-run.sh), and the machine then idle-suspends with the chain mid-cycle
+# (2026-12-15: 47 min lost). This unit retries every minute until a login
+# session lets it hold the inhibitor, and stops with the chain.
+#   install:  ln -sf "$PWD/scripts/systemd/ppo-keepawake.service" ~/.config/systemd/user/
+#             systemctl --user daemon-reload && systemctl --user enable --now ppo-keepawake
+[Unit]
+Description=Keep the machine awake while the PPO chain runs
+PartOf=ppo-chain.service
+After=ppo-chain.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/systemd-inhibit --what=sleep --who=ppo-chain --why="PPO chain launching Kaggle jobs" --mode=block /usr/bin/sleep infinity
+Restart=always
+RestartSec=60
+
+[Install]
+WantedBy=ppo-chain.service
