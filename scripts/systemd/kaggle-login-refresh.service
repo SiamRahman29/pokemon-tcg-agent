@@ -1,0 +1,12 @@
+# Renews the Kaggle CLI login token before it expires (see the script's docstring).
+#   install:  ln -sf "$PWD/scripts/systemd/kaggle-login-refresh."{service,timer} ~/.config/systemd/user/
+#             systemctl --user daemon-reload && systemctl --user enable --now kaggle-login-refresh.timer
+[Unit]
+Description=Renew the Kaggle CLI OAuth access token before it expires
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Kaggle/pokemon-tcg-agent
+ExecStart=%h/.local/share/uv/tools/kaggle/bin/python -u scripts/kaggle/refresh_kaggle_login.py
+StandardOutput=append:%h/Kaggle/pokemon-tcg-agent/out/kaggle_out/login_refresh.log
+StandardError=inherit
