@@ -72,24 +72,27 @@ def main() -> int:
     n, run = a.run, f"run{a.run}"
     pc.JOB = f"distill{n}"
     teacher = f"ptcg-teacher-v{n}"
-    pc.status(teacher)  # already pushed: mark it seen if it is queued or running
-    st = pc.wait([teacher], a.poll, limit=12 * 3600)[teacher]
+    # Pushed by hand before this runs, so no stale-status race: a COMPLETE at
+    # the start is this version's; otherwise mark it seen and wait.
+    st = pc.status(teacher)
+    if st != "COMPLETE":
+        st = pc.wait([teacher], a.poll, limit=12 * 3600)[teacher]
     pc.log(f"teacher-v{n}: {st}")
     if st != "COMPLETE":
         return 1
     if not stage(f"tx-extract-v{n}", [teacher],
                  f"PTCG_RUN={run} scripts/tx_extract.py --input /kaggle/input --workers 4 "
-                 "--archetypes --output out/tx_data0", "", "out/tx_data0,out/logs", a):
+                 "--archetypes --output out/tx_data{i}", "", "out/tx_data0,out/logs", a):
         return 1
     if not stage(f"tx-train-v{n}", [f"ptcg-tx-extract-v{n}", teacher],
-                 f"PTCG_RUN={run} scripts/tx_train.py --data /kaggle/input --output out/tx_model0 "
+                 f"PTCG_RUN={run} scripts/tx_train.py --data /kaggle/input --output out/tx_model{{i}} "
                  "--device cuda --epochs 6 --value-weight 0.05 --max-hours 10 --log-every 1000",
                  f"PTCG_RUN={run} scripts/tx_export.py --checkpoint out/tx_model0/model.pt "
                  "--output out/tx_model0/model.npz --games /kaggle/input --check 500",
                  "out/tx_model0,out/logs", a, gpu=True):
         return 1
     if not stage(f"ppo{n}-seed", [f"ptcg-tx-train-v{n}", teacher],
-                 f"scripts/ppo_session.py --init /kaggle/input --run {run} --output out/ppo0 "
+                 f"scripts/ppo_session.py --init /kaggle/input --run {run} --output out/ppo{{i}} "
                  "--max-cycles 0",
                  "scripts/tx_native_check.py --model /kaggle/input --games /kaggle/input "
                  "--positions 1000", "out/ppo0,out/logs", a):
