@@ -5,7 +5,8 @@
     then tx_export --check) -> ppoN-seed (CPU, then tx_native_check)
 
 Each stage is the same job as run 3's (out/kaggle_jobs/*-v3), with PTCG_RUN
-set to run N. A stage that does not end COMPLETE stops the pipeline. A GPU
+set to run N. Every stage runs on a GPU notebook (extract and seed use only its
+CPUs): the 5 CPU sessions belong to the population PPO chain. A stage that does not end COMPLETE stops the pipeline. A GPU
 push refused by the 2-session cap is retried every 5 min; with --free-gpu a
 still-QUEUED kernel of that name (e.g. a TPU probe) is deleted to make room.
 
@@ -82,7 +83,8 @@ def main() -> int:
         return 1
     if not stage(f"tx-extract-v{n}", [teacher],
                  f"PTCG_RUN={run} scripts/tx_extract.py --input /kaggle/input --workers 4 "
-                 "--archetypes --output out/tx_data{i}", "", "out/tx_data0,out/logs", a):
+                 "--archetypes --output out/tx_data{i}", "", "out/tx_data0,out/logs", a,
+                 gpu=True):
         return 1
     if not stage(f"tx-train-v{n}", [f"ptcg-tx-extract-v{n}", teacher],
                  f"PTCG_RUN={run} scripts/tx_train.py --data /kaggle/input --output out/tx_model{{i}} "
@@ -95,7 +97,7 @@ def main() -> int:
                  f"scripts/ppo_session.py --init /kaggle/input --run {run} --output out/ppo{{i}} "
                  "--max-cycles 0",
                  "scripts/tx_native_check.py --model /kaggle/input --games /kaggle/input "
-                 "--positions 1000", "out/ppo0,out/logs", a):
+                 "--positions 1000", "out/ppo0,out/logs", a, gpu=True):
         return 1
     pc.log(f"{run}: seed ready at {pc.USER}/ppo{n}-seed")
     return 0
