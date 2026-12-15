@@ -1,0 +1,29 @@
+# New-deck pipelines as a systemd user service, beside ppo-chain.service: it
+# starts at boot and resumes (every stage skips a Kaggle job already COMPLETE
+# and waits on one QUEUED or RUNNING instead of pushing it again).
+#
+#   install:  ln -sf "$PWD/scripts/systemd/new-decks.service" ~/.config/systemd/user/
+#             systemctl --user daemon-reload && systemctl --user enable --now new-decks
+#   status:   tail out/kaggle_out/new_decks.log out/kaggle_out/distill*.log
+#
+# Exit 0 (all seeds ready) ends it; a failure restarts it after 5 minutes.
+# The current decks are set in a drop-in (new-decks.service.d/run.conf).
+[Unit]
+Description=New-deck pipelines: corpus -> BC -> teacher -> distill -> PPO seed (Kaggle)
+StartLimitIntervalSec=3600
+StartLimitBurst=4
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Kaggle/pokemon-tcg-agent
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
+ExecStartPre=/bin/sh -c 'until getent hosts www.kaggle.com >/dev/null; do sleep 10; done'
+TimeoutStartSec=30min
+ExecStart=/bin/true
+StandardOutput=append:%h/Kaggle/pokemon-tcg-agent/out/kaggle_out/new_decks.log
+StandardError=inherit
+Restart=on-failure
+RestartSec=300
+
+[Install]
+WantedBy=default.target

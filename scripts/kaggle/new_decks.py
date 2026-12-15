@@ -37,7 +37,12 @@ LAUNCH = PY + [str(ROOT / "scripts/kaggle/launch.py"), "push"]
 
 
 def push_retry(args: list[str], job: str) -> str:
-    """Push until it is accepted (a GPU push can hit the 2-session cap)."""
+    """Push until it is accepted (a GPU push can hit the 2-session cap). After a
+    restart a job already QUEUED, RUNNING or finished is not pushed again."""
+    st = pc.status(f"ptcg-{job}")
+    if not st.startswith("UNKNOWN"):
+        pc.log(f"{job}: already {st}; not pushed again")
+        return f"ptcg-{job}"
     while True:
         out = pc.sh(args)
         if "successfully pushed" in out:
@@ -46,6 +51,18 @@ def push_retry(args: list[str], job: str) -> str:
             return f"ptcg-{job}"
         pc.log(f"push {job} failed: {out.strip()[-300:]}")
         time.sleep(300)
+
+
+def repack(decks) -> None:
+    out = pc.sh(PY + [str(ROOT / "scripts/kaggle/pack.py"), "--slug", "ptcg-teacher-code",
+                      "--push", "--message", "new decks: " + ", ".join(t for _, t, _ in decks)],
+                timeout=1800)
+    if "Upload successful" not in out and "successfully" not in out.lower():
+        pc.log(f"repack failed: {out.strip()[-400:]}")
+        raise SystemExit(1)
+    while "ready" not in pc.sh(["kaggle", "datasets", "status", pc.CODE_DS]).lower():
+        time.sleep(30)
+    pc.log("code dataset repacked and ready")
 
 
 def main() -> int:
@@ -66,7 +83,8 @@ def main() -> int:
         return 1
 
     bc = {}
-    for n, tag, arch in decks:
+    todo = [d for d in decks if not (ROOT / "out" / f"policy_pg_{d[1]}.npz").exists()]
+    for n, tag, arch in todo:
         bc[tag] = push_retry(LAUNCH + [
             "--job", f"bc-{tag}-v1", "--shards", "1", "--gpu", "--code-ds", pc.CODE_DS,
             "--kernel-input", f"{pc.USER}/{a.corpus}", "--out-flag=--out",
@@ -77,8 +95,8 @@ def main() -> int:
                       "--loss listwise --state-h 512,256 --head-h 256,128 --pool --seed 2 "
                       f"--device cuda --max-hours 11 --out out/bcnet/policy_pg_{tag}.npz"],
             f"bc-{tag}-v1")
-    done = pc.wait(list(bc.values()), a.poll, limit=12 * 3600)
-    for n, tag, arch in decks:
+    done = pc.wait(list(bc.values()), a.poll, limit=12 * 3600) if bc else {}
+    for n, tag, arch in todo:
         dest = ROOT / "out/kaggle_out" / f"bc-{tag}-v1"
         shutil.rmtree(dest, ignore_errors=True)
         dest.mkdir(parents=True)
@@ -91,15 +109,10 @@ def main() -> int:
             return 1
         shutil.copy(nets[0], ROOT / "out" / f"policy_pg_{tag}.npz")
 
-    out = pc.sh(PY + [str(ROOT / "scripts/kaggle/pack.py"), "--slug", "ptcg-teacher-code",
-                      "--push", "--message", "new decks: " + ", ".join(t for _, t, _ in decks)],
-                timeout=1800)
-    if "Upload successful" not in out and "successfully" not in out.lower():
-        pc.log(f"repack failed: {out.strip()[-400:]}")
-        return 1
-    while "ready" not in pc.sh(["kaggle", "datasets", "status", pc.CODE_DS]).lower():
-        time.sleep(30)
-    pc.log("code dataset repacked and ready")
+    if all(not pc.status(f"ptcg-teacher-v{n}").startswith("UNKNOWN") for n, _, _ in decks):
+        pc.log("teacher jobs already pushed: no repack")
+    else:
+        repack(decks)
 
     for n, tag, arch in decks:
         push_retry(LAUNCH + [

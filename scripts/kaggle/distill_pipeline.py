@@ -46,6 +46,17 @@ def push(job: str, inputs: list[str], cmd: str, then: str, collect: str,
 
 def stage(job: str, inputs: list[str], cmd: str, then: str, collect: str, a,
           gpu: bool = False) -> bool:
+    # Resume after a restart (the machine was off): a stage already COMPLETE
+    # is done; one QUEUED or RUNNING is awaited, not pushed again.
+    st0 = pc.status(f"ptcg-{job}")
+    if st0 == "COMPLETE":
+        pc.log(f"{job}: already COMPLETE")
+        return True
+    if st0 in ("QUEUED", "RUNNING"):
+        pc.log(f"{job}: already {st0}; waiting")
+        st = pc.wait([f"ptcg-{job}"], a.poll, limit=12 * 3600)[f"ptcg-{job}"]
+        pc.log(f"{job}: {st}")
+        return st == "COMPLETE"
     while True:
         slug, err = push(job, inputs, cmd, then, collect, gpu)
         if slug:
@@ -99,6 +110,9 @@ def main() -> int:
                  "scripts/tx_native_check.py --model /kaggle/input --games /kaggle/input "
                  "--positions 1000", "out/ppo0,out/logs", a, gpu=True):
         return 1
+    # A local copy of the distilled model, for local-fallback checkpoint evals.
+    pc.sh(["kaggle", "kernels", "output", f"{pc.USER}/ptcg-tx-train-v{n}", "-p",
+           str(ROOT / f"out/tx_model_v{n}"), "--file-pattern", r"out/tx_model0/model\.npz"])
     pc.log(f"{run}: seed ready at {pc.USER}/ppo{n}-seed")
     return 0
 
