@@ -16,10 +16,12 @@ newest `ppo_state.json` found under `--resume` (Kaggle: /kaggle/input, the
 previous session's output). On a fresh start the learning rate is first
 calibrated toward the held-out KL target, as upstream does.
 
-Opponent weighting (frozen 2026-11-24): `self` gets a fixed 20% of games;
-every other opponent gets weight 0.2 + (1 - recent score), recent = mean over
-its last 3 cycles (0.5 when unseen). A frozen snapshot joins every
-`--snapshot-every` cycles. Not upstream: if the mean held-out KL of the last
+Opponent weighting: see `allocate`. Mix v1 (runs 1-3, frozen 2026-11-24):
+`self` gets a fixed 20% of games; every other opponent gets weight
+0.2 + (1 - recent score), recent = mean over its last 3 cycles (0.5 when
+unseen). Mix v2 (runs 4+, or --mix v2): self-play plus at most 4 snapshots
+share 20%; the arena opponents split the rest by ladder prior x loss rate.
+A frozen snapshot joins every `--snapshot-every` cycles. Not upstream: if the mean held-out KL of the last
 3 cycles leaves [0.5x, 2x] the target, the LR is rescaled toward it (bounded
 0.5x-2x per step), since a long chain cannot be recalibrated by hand.
 
@@ -65,6 +67,11 @@ for sub in ("src", "agents", "scripts"):
 
 SELF_SHARE = 0.20
 RECENT = 3
+# Mix v2 (see allocate): runs 4+ and any state switched with --mix v2.
+OWN_SHARE = 0.20      # live self-play + snapshots together
+SNAP_KEEP = 4         # snapshots played per cycle
+LOSS_FLOOR = 0.1      # an opponent we always beat still gets prior x 0.1
+MIRROR_PRIOR = 4.0    # the hero deck's own BC teacher
 # The hero deck, teacher and opponents come from scripts/run_config.py. A
 # fresh start (--init) records the run's name and deck in ppo_state.json, and
 # every later session, worker and eval reads them from there, so a chain needs
@@ -201,22 +208,64 @@ def collect_part(job: dict) -> dict:
 
 # ---- session ----------------------------------------------------------------
 
-def allocate(state: dict, games: int) -> dict[str, int]:
-    """Games per opponent: fixed self share, the rest weighted toward losses."""
-    others = [o for o in state["pool"] if o["name"] != "self"]
-    weights = []
-    for o in others:
-        recent = state["recent"].get(o["name"], [])[-RECENT:]
-        score = float(np.mean(recent)) if recent else 0.5
-        weights.append(0.2 + (1.0 - score))
-    weights = np.asarray(weights) / sum(weights)
-    rest = games - int(round(games * SELF_SHARE))
-    raw = weights * rest
+def _split(weights: dict[str, float], n: int) -> dict[str, int]:
+    """n games in proportion to weights, rounded by largest remainder."""
+    names = list(weights)
+    w = np.asarray([weights[k] for k in names], dtype=float)
+    raw = w / w.sum() * n
     counts = np.floor(raw).astype(int)
-    for i in np.argsort(-(raw - counts))[: rest - counts.sum()]:
+    for i in np.argsort(-(raw - counts))[: n - counts.sum()]:
         counts[i] += 1
-    alloc = {o["name"]: int(c) for o, c in zip(others, counts)}
-    alloc["self"] = games - rest
+    return {k: int(c) for k, c in zip(names, counts)}
+
+
+def _score(state: dict, name: str) -> float:
+    recent = state["recent"].get(name, [])[-RECENT:]
+    return float(np.mean(recent)) if recent else 0.5
+
+
+def _priors(state: dict) -> dict[str, float]:
+    """Mix v2 prior per opponent: the run's teacher-game weight (set from the
+    ladder census), but 1 for rule bots, which are not ladder decks."""
+    import run_config
+    run = run_config.get(run_of(state))
+    pri = {n: (1.0 if sp.startswith("rule:") else float(w)) for n, sp, _, w in run.opponents}
+    pri["teacher"] = pri["v5s2"] = MIRROR_PRIOR
+    return pri
+
+
+def allocate(state: dict, games: int) -> dict[str, int]:
+    """Games per opponent for this cycle.
+
+    v1 (runs 1-3): `self` a fixed 20%, every other opponent (snapshots
+    included) weight 0.2 + (1 - recent score). Snapshots pile up: by run 3's
+    cycle 236, self + 24 snapshots took 68% of the games.
+
+    v2 (state["mix"] == "v2"): our own policy gets OWN_SHARE in all, half live
+    self-play and half split over at most SNAP_KEEP snapshots (the newest two
+    and the hardest by recent score). The rest goes to the arena opponents by
+    prior x (LOSS_FLOOR + 1 - recent score): ladder share times loss rate."""
+    if state.get("mix") != "v2":
+        others = [o for o in state["pool"] if o["name"] != "self"]
+        rest = games - int(round(games * SELF_SHARE))
+        alloc = _split({o["name"]: 0.2 + (1.0 - _score(state, o["name"])) for o in others}, rest)
+        alloc["self"] = games - rest
+        return alloc
+    snaps = [o["name"] for o in state["pool"] if o["kind"] == "snapshot"]
+    arena = [o["name"] for o in state["pool"] if o["kind"] == "arena"]
+    keep = snaps[-2:]
+    for name in sorted(snaps[:-2], key=lambda s: _score(state, s)):
+        if len(keep) >= SNAP_KEEP:
+            break
+        keep.append(name)
+    own = int(round(games * OWN_SHARE))
+    n_snap = own // 2 if keep else 0
+    pri = _priors(state)
+    alloc = {name: 0 for name in snaps}
+    alloc.update(_split({k: 1.0 for k in keep}, n_snap) if keep else {})
+    alloc.update(_split({k: pri.get(k, 3.0) * (LOSS_FLOOR + 1.0 - _score(state, k))
+                         for k in arena}, games - own))
+    alloc["self"] = own - n_snap
     return alloc
 
 
@@ -524,6 +573,9 @@ def main() -> int:
                     help="learn: also accept rollouts played one cycle earlier (an overlapped "
                          "chain); they are audited against the model that played them")
     ap.add_argument("--snapshot-every", type=int, default=10)
+    ap.add_argument("--mix", choices=("v1", "v2"),
+                    help="opponent mix (see allocate); recorded in the state. "
+                         "Default: v2 for a fresh run 4+, else what the state has")
     ap.add_argument("--eval-every", type=int, default=20)
     ap.add_argument("--eval-scale", type=float, default=1.0,
                     help="scale evaluation match counts (smoke tests)")
@@ -596,11 +648,15 @@ def main() -> int:
                              f"but run {run.name} plays {run.deck}")
         state = dict(cycle=0, learning_rate=None, calibrated=False, recent={},
                      run=run.name, deck=run.deck,
+                     mix="v1" if run.name in ("run1", "run2", "run3") else "v2",
                      pool=[dict(name="self", kind="self")] + base_pool(run)
                      + [dict(name="snap0000", kind="snapshot", file="snap0000.npz")],
                      init_checkpoint=str(init))
         (sd / "history.jsonl").touch()
         print(f"fresh start from {init}", flush=True)
+    if a.mix:
+        # Saved with this cycle's state, so the next cycle's collectors use it.
+        state["mix"] = a.mix
     config = dict(DEFAULTS)
     if a.updates:
         config["updates"] = a.updates
