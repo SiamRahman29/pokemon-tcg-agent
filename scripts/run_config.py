@@ -174,9 +174,13 @@ BANETTE_NET = "out/policy_pg_banette.npz"
 # turn as out/arena_models/pop_<tag>.npz and repacks; the entry appears in every
 # pool once the file exists (here and in the code dataset), and its deck's BC
 # pilot drops to half weight. Chains pick changes up through --repool.
+# Dragapult joins from round 2 (run 9, user 2026-12-16: the decks strengthen
+# each other); its frozen turn replaces run 3's c220 as tx_dragapult.
 POP = {"lucario": "mega_lucario_pg", "excadrill": "mega_excadrill_pg",
-       "hydrapple": "hydrapple_pg", "banette": "banette_pg", "ogerpon": "teal_mask_ogerpon_pg"}
-POP_WEIGHT = {"lucario": 6, "excadrill": 2, "hydrapple": 4, "banette": 3, "ogerpon": 4}
+       "hydrapple": "hydrapple_pg", "banette": "banette_pg", "ogerpon": "teal_mask_ogerpon_pg",
+       "dragapult": "dragapult_pg"}
+POP_WEIGHT = {"lucario": 6, "excadrill": 2, "hydrapple": 4, "banette": 3, "ogerpon": 4,
+              "dragapult": 6}
 _ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -230,8 +234,16 @@ def _run8() -> Run:
     return _hero_run_dec15("run8", "teal_mask_ogerpon_pg", "out/policy_pg_teacher.npz")
 
 
+# Run 9 (2026-12-16): Dragapult in the population turns from round 2. Run 3's
+# chain (cycle 236, plateaued against the Dec 4 pool) resumes with
+# `--repool run9 --mix v2` against the population; the mirror stays its BC
+# teacher, and its own past (run 3 c220) leaves the opponent list.
+def _run9() -> Run:
+    return _hero_run_dec15("run9", "dragapult_pg", DRAGA_NET)
+
+
 RUNS = {"run1": _run1, "run2": _run2, "run3": _run3, "run4": _run4, "run5": _run5,
-        "run6": _run6, "run7": _run7, "run8": _run8}
+        "run6": _run6, "run7": _run7, "run8": _run8, "run9": _run9}
 
 
 def get(name: str | None = None) -> Run:

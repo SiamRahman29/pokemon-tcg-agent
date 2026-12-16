@@ -4,7 +4,9 @@ into every pool, and the next deck trains against it.
 
 User, 2026-12-15: build the opponent decks up first (Lucario, Ogerpon refresh,
 Excadrill, Hydrapple, Banette), giving PPO cycles to each in turns, because a
-pool of BC pilots and one-off models has nothing left to teach.
+pool of BC pilots and one-off models has nothing left to teach. User,
+2026-12-16: Dragapult joins from round 2, first, since the decks and it
+strengthen each other.
 
 A turn runs scripts/ppo_chain.py for one deck (all 5 CPU sessions) until its
 cycle reaches the turn's target (a multiple of 20, where the learner saves a
@@ -35,14 +37,19 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import ppo_chain as pc  # noqa: E402  (status / sh / log)
 
-# (tag, chain prefix, run, seed kernel, cycle the seed holds)
+# (tag, chain prefix, run, seed kernel, cycle the seed holds), in turn order
 DECKS = [
+    ("dragapult", "ppo3", "run9", "ptcg-ppo3-learn-b", 236),
     ("lucario", "ppo4", "run4", "ptcg-ppo4-seed", 0),
     ("ogerpon", "ppo8", "run8", "ptcg-ppo2-learn-a", 60),
     ("excadrill", "ppo5", "run5", "ptcg-ppo5-seed", 0),
     ("hydrapple", "ppo6", "run6", "ptcg-ppo6-seed", 0),
     ("banette", "ppo7", "run7", "ptcg-ppo7-seed", 0),
 ]
+# A deck that joins later sits out the rounds before. Dragapult (user,
+# 2026-12-16) goes first from round 2, so the other five train against its
+# new version within the round.
+FIRST_ROUND = {"dragapult": 2}
 STATE = ROOT / "out/kaggle_out/population.json"
 PY = [sys.executable, "-u", "-X", "utf8"]
 
@@ -126,7 +133,8 @@ def main() -> int:
     a = ap.parse_args()
     st = load()
     while st["round"] <= a.rounds:
-        pending = [d for d in DECKS if d[0] not in st["done"]]
+        pending = [d for d in DECKS if d[0] not in st["done"]
+                   and st["round"] >= FIRST_ROUND.get(d[0], 1)]
         # The turn in progress (after a restart) goes first.
         if st["turn"]:
             pending.sort(key=lambda d: d[1] != st["turn"]["prefix"])
