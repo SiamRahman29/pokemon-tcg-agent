@@ -201,6 +201,13 @@ def _meta_dec15() -> dict[str, tuple[str, str, str, int]]:
         if not (_ROOT / path).exists():
             continue
         m[f"tx_{tag}"] = (f"tx_{tag}", f"tx:{path}", deck, POP_WEIGHT[tag])
+        # The deck's previous frozen version stays at half weight (user,
+        # 2026-12-17), so a deck cannot forget how to beat an older version
+        # while chasing the newest one (version cycling).
+        prev = f"out/arena_models/pop_{tag}_prev.npz"
+        if (_ROOT / prev).exists():
+            m[f"tx_{tag}_prev"] = (f"tx_{tag}_prev", f"tx:{prev}", deck,
+                                   max(1, POP_WEIGHT[tag] // 2))
         bc = f"meta_{tag}"
         if bc in m:
             n, s, d, w = m[bc]
@@ -242,8 +249,33 @@ def _run9() -> Run:
     return _hero_run_dec15("run9", "dragapult_pg", DRAGA_NET)
 
 
+# The fixed panel (user, 2026-12-17): Dragapult checkpoints are scored against
+# opponents that never change, weighted by ladder share (census Dec 8-14), so
+# version cycling shows as a pool score that rises while the panel score does
+# not. Members: each deck's round-1 model (copied to panel_<tag>_r1.npz when
+# it froze), run 3's c220 for the mirror, and BC pilots for the decks with no
+# model of ours. ckpt_eval prints the weighted score.
+PANEL_WEIGHT = {"lucario": 29, "dragapult": 22, "ogerpon": 22, "alakazam": 6, "excadrill": 6,
+                "banette": 5, "hydrapple": 5, "lopunny": 2}
+
+
+def _panel9() -> Run:
+    W = PANEL_WEIGHT
+    opp = [("p_dragapult", "tx:out/arena_models/run3_c0220.npz", "dragapult_pg", W["dragapult"]),
+           ("p_alakazam", f"bc:meta_alakazam,net={PILOT_NET},{PURE_NET}", "alakazam_pg",
+            W["alakazam"]),
+           ("p_lopunny", f"bc:meta_lopunny,net={PILOT_NET},{PURE_NET}", "mega_lopunny_pg",
+            W["lopunny"])]
+    for tag in ("lucario", "ogerpon", "excadrill", "hydrapple", "banette"):
+        path = f"out/arena_models/panel_{tag}_r1.npz"
+        if (_ROOT / path).exists():
+            opp.append((f"p_{tag}", f"tx:{path}", POP[tag], W[tag]))
+    return Run(name="panel9", deck="dragapult_pg", teacher_net=DRAGA_NET,
+               teacher_flags=PURE_NET, opponents=opp, mirror_weight=16)
+
+
 RUNS = {"run1": _run1, "run2": _run2, "run3": _run3, "run4": _run4, "run5": _run5,
-        "run6": _run6, "run7": _run7, "run8": _run8, "run9": _run9}
+        "run6": _run6, "run7": _run7, "run8": _run8, "run9": _run9, "panel9": _panel9}
 
 
 def get(name: str | None = None) -> Run:

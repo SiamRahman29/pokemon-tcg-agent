@@ -50,6 +50,9 @@ DECKS = [
 # 2026-12-16) goes first from round 2, so the other five train against its
 # new version within the round.
 FIRST_ROUND = {"dragapult": 2}
+# A deck's version before its first turn here, kept as tx_<tag>_prev when that
+# turn freezes (Dragapult's run 3 model was in every pool as tx_dragapult).
+PREV_SEED = {"dragapult": "run3_c0220.npz"}
 STATE = ROOT / "out/kaggle_out/population.json"
 PY = [sys.executable, "-u", "-X", "utf8"]
 
@@ -115,7 +118,15 @@ def turn(a, st: dict, tag: str, prefix: str, run: str, seed: str, start: int) ->
     else:
         (ROOT / "out/pop_history").mkdir(exist_ok=True)
         shutil.copy(ck, ROOT / f"out/pop_history/{tag}_c{target:04d}.npz")
-        shutil.copy(ck, ROOT / f"out/arena_models/pop_{tag}.npz")
+        models = ROOT / "out/arena_models"
+        # The version this one replaces stays in the pools as tx_<tag>_prev.
+        cur = models / f"pop_{tag}.npz"
+        if cur.exists() or tag in PREV_SEED:
+            shutil.copy(cur if cur.exists() else models / PREV_SEED[tag],
+                        models / f"pop_{tag}_prev.npz")
+        if st["round"] == 1:                  # round-1 models form the fixed panel
+            shutil.copy(ck, models / f"panel_{tag}_r1.npz")
+        shutil.copy(ck, cur)
         pc.log(f"froze {tag} cycle {target} as out/arena_models/pop_{tag}.npz")
         if not repack(f"population: {tag} cycle {target}"):
             return False

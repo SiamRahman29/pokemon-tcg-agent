@@ -177,6 +177,25 @@ def summarize(a, cycle: int, dest: Path, events: Path) -> None:
             for k in ("teacher", "distilled", *a.watch) if k in rows]
     flag = "  ** beats the distilled model **" if rows.get("distilled", {}).get("lo", 0) > 0.5 else ""
     log(events, f"cycle {cycle}: " + "; ".join(bits) + flag)
+    w = weighted(a.run, rows)
+    if w:
+        log(events, f"cycle {cycle}: weighted pool score {w[0]:.3f} [{w[1]:.3f}, {w[2]:.3f}] "
+                    f"over {w[3]}")
+
+
+def weighted(run: str, rows: dict) -> tuple | None:
+    """The opponent-weighted score (run_config weights; for panel9 the ladder
+    shares) with a normal 95% interval from each matchup's own variance."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import run_config
+    opp = {n: w for n, _, _, w in run_config.get(run).opponents if n in rows}
+    if not opp:
+        return None
+    tot = sum(opp.values())
+    mean = sum(w * rows[n]["score"] for n, w in opp.items()) / tot
+    var = sum((w / tot) ** 2 * rows[n]["score"] * (1 - rows[n]["score"]) / rows[n]["games"]
+              for n, w in opp.items())
+    return mean, mean - 1.96 * var ** 0.5, mean + 1.96 * var ** 0.5, ",".join(sorted(opp))
 
 
 def main() -> int:
