@@ -218,11 +218,15 @@ def _meta_dec15() -> dict[str, tuple[str, str, str, int]]:
 def _hero_run_dec15(name: str, deck: str, net: str) -> Run:
     # Every opponent on the hero's own deck leaves the list: the mirror is the
     # teacher (mirror_weight), self-play and the chain's own snapshots.
+    # The rule bots left these pools on 2026-12-17 (user). Crustle, Abomasnow,
+    # Archaludon and Iono are under 2.3% of the Dec 8-14 ladder each, and the
+    # Lucario, Dragapult and Alakazam bots play decks our models and BC pilots
+    # cover better (Dragapult c241-280: .57-.73 against those bots, .35-.40
+    # against tx_lucario). They took ~11% of Dragapult's games; the mix gives
+    # those games to the remaining opponents by ladder share x loss rate.
     meta = [o for o in _meta_dec15().values() if o[2] != deck]
     return Run(name=name, deck=deck, teacher_net=os.environ.get("PTCG_TEACHER_NET", net),
-               teacher_flags=PURE_NET,
-               opponents=[(n, s, d, 2) for n, s, d in RULE_BOTS] + meta,
-               mirror_weight=16)
+               teacher_flags=PURE_NET, opponents=meta, mirror_weight=16)
 
 
 def _run6() -> Run:
