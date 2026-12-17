@@ -92,3 +92,6 @@ out/kaggle_init/
 out/census/
 scripts/census_dash/season.html
 scripts/census_dash/season_check.js
+
+# --- Verification side runs (scripts/side_run.sh): frozen pools, seed states ---
+out/side/
