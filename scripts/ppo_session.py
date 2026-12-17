@@ -527,6 +527,11 @@ def step(a, state: dict, model, optimizer, payload: dict, config: dict, data: di
                 allocation=allocate(state, a.games), **{k: rep[k] for k in (
                     "heldout_global_approximate_kl", "learning_rate", "parameter_delta_l2",
                     "mean_metrics")})
+    from tx.ppo import DEFAULTS
+    changed = {k: config[k] for k in ("gae_lambda", "entropy_coefficient", "updates", "batch_size")
+               if config[k] != DEFAULTS[k]}
+    if changed:
+        line["overrides"] = changed
     if state["cycle"] % a.snapshot_every == 0:
         name = f"snap{state['cycle']:04d}"
         export_npz(model, dict(payload, stage="ppo", cycle=state["cycle"]),
@@ -611,6 +616,10 @@ def main() -> int:
                     help="learning rates tried by the first-cycle calibration")
     ap.add_argument("--updates", type=int, help="override PPO updates per cycle (smoke tests)")
     ap.add_argument("--batch-size", type=int, help="override PPO batch size (smoke tests)")
+    ap.add_argument("--gae-lambda", type=float,
+                    help="override GAE lambda (default 0.99; p103: 0.8 cut policy-gradient noise ~7x)")
+    ap.add_argument("--entropy-coefficient", type=float,
+                    help="override the entropy bonus (default 0.01)")
     a = ap.parse_args()
 
     import torch
@@ -692,6 +701,10 @@ def main() -> int:
         config["updates"] = a.updates
     if a.batch_size:
         config["batch_size"] = a.batch_size
+    if a.gae_lambda is not None:
+        config["gae_lambda"] = a.gae_lambda
+    if a.entropy_coefficient is not None:
+        config["entropy_coefficient"] = a.entropy_coefficient
     if a.device == "cuda" and not torch.cuda.is_available():
         raise SystemExit("--device cuda but no GPU is visible")
     model.to(a.device)
