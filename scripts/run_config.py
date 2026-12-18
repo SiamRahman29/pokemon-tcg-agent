@@ -178,9 +178,9 @@ BANETTE_NET = "out/policy_pg_banette.npz"
 # each other); its frozen turn replaces run 3's c220 as tx_dragapult.
 POP = {"lucario": "mega_lucario_pg", "excadrill": "mega_excadrill_pg",
        "hydrapple": "hydrapple_pg", "banette": "banette_pg", "ogerpon": "teal_mask_ogerpon_pg",
-       "dragapult": "dragapult_pg"}
+       "dragapult": "dragapult_pg", "crustle": "crustle_kanga"}
 POP_WEIGHT = {"lucario": 6, "excadrill": 2, "hydrapple": 4, "banette": 3, "ogerpon": 4,
-              "dragapult": 6}
+              "dragapult": 6, "crustle": 4}
 _ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -192,8 +192,14 @@ def _meta_dec15() -> dict[str, tuple[str, str, str, int]]:
     m = {k: (n, s, d, reweight.get(k, w)) for k, (n, s, d, w) in m.items()}
     # The new decks' BC pilots join once their nets exist (bc-hydra-v1 and
     # bc-banette-v1 are trained after this pool goes live).
+    # Crustle (user, 2026-12-18): ~10% of the opponents our submissions meet at
+    # ~680, and we win ~40% of those games, but it is almost absent from the top
+    # census. The all-seats BC pilot on the Crustle + Mega Kangaskhan ex list
+    # scores .58/.56 against Dragapult/Lucario r1, the ladder players' level
+    # (out/arena/crustle_test); the public Crustle bot scores .47-.53.
     for name, net, deck, w in (("meta_hydrapple", HYDRA_NET, "hydrapple_pg", 4),
-                               ("meta_banette", BANETTE_NET, "banette_pg", 3)):
+                               ("meta_banette", BANETTE_NET, "banette_pg", 3),
+                               ("meta_crustle", PILOT_NET, "crustle_kanga", 4)):
         if (_ROOT / net).exists():
             m[name] = (name, f"bc:{name},net={net},{PURE_NET}", deck, w)
     for tag, deck in POP.items():
@@ -278,8 +284,17 @@ def _panel9() -> Run:
                teacher_flags=PURE_NET, opponents=opp, mirror_weight=16)
 
 
+# Run 10 (2026-12-18): Crustle + Mega Kangaskhan ex (decks/crustle_kanga.py),
+# the mid-ladder wall. The top-ladder corpus holds a handful of Crustle games
+# and our own replays ~110, so there is no Crustle BC net: the teacher is the
+# all-seats pilot, which already plays the list at the ladder players' level
+# (user: straight to distillation and PPO, no fine-tune on the ~110 games).
+def _run10() -> Run:
+    return _hero_run_dec15("run10", "crustle_kanga", PILOT_NET)
+
+
 RUNS = {"run1": _run1, "run2": _run2, "run3": _run3, "run4": _run4, "run5": _run5,
-        "run6": _run6, "run7": _run7, "run8": _run8, "run9": _run9, "panel9": _panel9}
+        "run6": _run6, "run7": _run7, "run8": _run8, "run9": _run9, "run10": _run10, "panel9": _panel9}
 
 
 def get(name: str | None = None) -> Run:
