@@ -45,11 +45,14 @@ DECKS = [
     ("excadrill", "ppo5", "run5", "ptcg-ppo5-seed", 0),
     ("hydrapple", "ppo6", "run6", "ptcg-ppo6-seed", 0),
     ("banette", "ppo7", "run7", "ptcg-ppo7-seed", 0),
+    ("crustle", "ppo10", "run10", "ptcg-ppo10-seed", 0),
 ]
 # A deck that joins later sits out the rounds before. Dragapult (user,
 # 2026-12-16) goes first from round 2, so the other five train against its
 # new version within the round.
-FIRST_ROUND = {"dragapult": 2}
+# Crustle (run 10, user 2026-12-19) first gets a catch-up turn of its own
+# (--only crustle), checked on the panel before round 3.
+FIRST_ROUND = {"dragapult": 2, "crustle": 3}
 # A deck's version before its first turn here, kept as tx_<tag>_prev when that
 # turn freezes (Dragapult's run 3 model was in every pool as tx_dragapult).
 PREV_SEED = {"dragapult": "run3_c0220.npz"}
@@ -141,8 +144,24 @@ def main() -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--turn", type=int, default=40, help="PPO cycles per deck per turn")
     ap.add_argument("--rounds", type=int, default=3)
+    ap.add_argument("--only", metavar="TAG",
+                    help="run one turn of this deck outside the rounds (a catch-up), once")
     a = ap.parse_args()
     st = load()
+    if a.only:
+        deck = next(d for d in DECKS if d[0] == a.only)
+        if a.only in st.setdefault("solo", []):
+            pc.log(f"{a.only}: catch-up turn already done")
+            return 0
+        while pc.status(deck[3]) != "COMPLETE":
+            pc.log(f"{a.only}: seed {deck[3]} not ready")
+            time.sleep(600)
+        if not turn(a, st, *deck):
+            return 1
+        st["solo"].append(a.only)
+        save(st)
+        pc.log(f"{a.only}: catch-up turn done at cycle {st['cycle'][deck[1]]}")
+        return 0
     while st["round"] <= a.rounds:
         pending = [d for d in DECKS if d[0] not in st["done"]
                    and st["round"] >= FIRST_ROUND.get(d[0], 1)]
