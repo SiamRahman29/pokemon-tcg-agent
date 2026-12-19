@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -25,6 +26,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import run_config as rc  # noqa: E402
+
+# The collectors' C++ forward pass, as ckpt_eval uses: ~2x faster games, logits
+# within ~1e-5 of NumPy (the tie tolerance). Inherited by every arena.py child.
+os.environ.setdefault("TX_BACKEND", "native")
 
 M = "out/arena_models"
 BC = f"net={rc.PILOT_NET},{rc.PURE_NET}"
